@@ -61,6 +61,26 @@ if (args is ["--adaptive-browse", var browsePath, var browseOutput])
     return;
 }
 
+if (args is ["--range-benchmark", var rangePath])
+{
+    RangeBenchmark.Run(rangePath);
+    return;
+}
+
+if (args is ["--range-cloud", var rangeCloudInput, var rangeCloudOutput])
+{
+    RangeBenchmark.Run(rangeCloudOutput, rangeCloudInput);
+    return;
+}
+
+if (args is ["--range-cloud", var rangeInput, var rangeOutput, var rangeOffsetText, var rangeRowsText])
+{
+    int offset = int.Parse(rangeOffsetText, System.Globalization.CultureInfo.InvariantCulture);
+    int rows = int.Parse(rangeRowsText, System.Globalization.CultureInfo.InvariantCulture);
+    RangeBenchmark.Run(rangeOutput, rangeInput, offset, rows);
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
@@ -68,6 +88,7 @@ CheckpointChecks.Run();
 LsmChecks.Run();
 SchedulerChecks.Run();
 PublicationChecks.Run();
+RangeChecks.Run();
 
 static void Check(bool condition, string scenario)
 {
