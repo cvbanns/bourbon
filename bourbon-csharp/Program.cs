@@ -81,14 +81,21 @@ if (args is ["--range-cloud", var rangeInput, var rangeOutput, var rangeOffsetTe
     return;
 }
 
+if (args is ["--completion-benchmark", var outputDirectory])
+{
+    CompletionBenchmark.Run(outputDirectory);
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
 CheckpointChecks.Run();
 LsmChecks.Run();
 SchedulerChecks.Run();
-PublicationChecks.Run();
 RangeChecks.Run();
+PublicationChecks.Run();
+Console.WriteLine("Point lookup, admission, SSTable, checkpoint, LSM, scheduler, range and publication checks passed.");
 
 static void Check(bool condition, string scenario)
 {
@@ -157,7 +164,6 @@ static void CheckAdmission()
     Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 400).Train, "Break-even decision.");
     Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 401).Train, "Negative decision.");
 }
-
 
 
 
