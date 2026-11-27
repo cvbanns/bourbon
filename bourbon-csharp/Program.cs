@@ -15,6 +15,12 @@ if (args is ["--publication-worker", var publicationDirectory, var operation, va
     return;
 }
 
+if (args is ["--benchmark", var resultPath])
+{
+    LookupBenchmark.Run(resultPath);
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
