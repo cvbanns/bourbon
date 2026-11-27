@@ -21,6 +21,12 @@ if (args is ["--benchmark", var resultPath])
     return;
 }
 
+if (args is ["--mixed", var mixedPath])
+{
+    MixedBenchmark.Run(mixedPath);
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
