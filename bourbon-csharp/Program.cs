@@ -1,6 +1,7 @@
 using Bourbon;
 
 CheckLookup();
+CheckAdmission();
 
 static void Check(bool condition, string scenario)
 {
@@ -54,5 +55,35 @@ static void CheckLookup()
         }
     }
 }
+
+static void CheckAdmission()
+{
+    var wait = TimeSpan.FromMilliseconds(50);
+    var stats = new LevelHistory(new LookupCost(40, 10), 10, 20, 100);
+    var baseline = new LookupCost(50, 15);
+    Check(!Admission.Evaluate(TimeSpan.FromMilliseconds(49), wait, null, stats, 200, 100).Train,
+        "A file below the eligibility age must wait.");
+    Check(Admission.Evaluate(wait, wait, null, stats, 200, 100) == new Decision(true, null),
+        "Bootstrap trains at the wait threshold.");
+    Check(Admission.Evaluate(wait, wait, baseline, stats, 200, 300) == new Decision(true, 100),
+        "Observed benefit scales with file size.");
+    Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 400).Train, "Break-even decision.");
+    Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 401).Train, "Negative decision.");
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
