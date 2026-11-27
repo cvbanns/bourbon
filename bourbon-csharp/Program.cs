@@ -2,6 +2,7 @@ using Bourbon;
 
 CheckLookup();
 CheckAdmission();
+SstableChecks.Run();
 
 static void Check(bool condition, string scenario)
 {
