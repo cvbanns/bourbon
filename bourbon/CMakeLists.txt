@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(bourbon_lookup LANGUAGES CXX)
+add_executable(lookup_test lookup_test.cpp)
+target_compile_features(lookup_test PRIVATE cxx_std_17)
+enable_testing()
+add_test(NAME lookup_correctness COMMAND lookup_test)

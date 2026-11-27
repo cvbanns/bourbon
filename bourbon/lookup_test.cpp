@@ -1,0 +1,58 @@
+#include "lookup.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <random>
+
+using namespace bourbon;
+
+void check(bool condition) {
+    if (!condition) {
+        std::cerr << "Lookup correctness check failed\n";
+        std::exit(1);
+    }
+}
+
+int main() {
+    const auto maximum = std::numeric_limits<uint64_t>::max();
+    Table singleton({{maximum, 4, 0}}, 0);
+    check(singleton.learned());
+    check(singleton.get(maximum, 3, true).kind == LookupKind::missing);
+    check(singleton.get(maximum, 4, true) == Lookup{LookupKind::found, 0});
+    check(singleton.get(0, 4, true).kind == LookupKind::missing);
+    Table empty({}, 8);
+    check(empty.get(0, 0, true).kind == LookupKind::missing);
+
+    Table history({{5, 9, std::nullopt}, {5, 7, 42}, {5, 2, 12}, {7, 8, 3}}, 8);
+    check(!history.learned());
+    check(history.get(5, 9, true).kind == LookupKind::deleted);
+    check(history.get(5, 8, true) == Lookup{LookupKind::found, 42});
+    check(history.get(5, 4, true) == Lookup{LookupKind::found, 12});
+    check(history.get(5, 1, true).kind == LookupKind::missing);
+
+    std::mt19937_64 rng(507);
+    std::vector<Record> records;
+    uint64_t key = 0;
+    for (size_t i = 0; i < 10000; ++i) {
+        key += 2 + rng() % (i % 13 == 0 ? 10000 : 16);
+        records.push_back({key, i % 30, i % 3 == 0 ? std::nullopt
+                                                   : std::optional<uint64_t>(i)});
+    }
+    records.push_back({maximum - 1, 1, 17});
+    records.push_back({maximum, 1, std::nullopt});
+    for (size_t error : {0, 1, 8, 32}) {
+        Table table(records, error);
+        check(table.learned());
+        for (const auto& record : records) {
+            for (uint64_t snapshot : {0, 11, 30}) {
+                check(table.get(record.key, snapshot, true) ==
+                      table.get(record.key, snapshot, false));
+                check(table.get(record.key - 1, snapshot, true) ==
+                      table.get(record.key - 1, snapshot, false));
+            }
+        }
+    }
+    std::cout << "Point lookup checks passed\n";
+}
+
+

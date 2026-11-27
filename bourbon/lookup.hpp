@@ -75,4 +75,68 @@ public:
     }
 };
 
+struct Record {
+    uint64_t key;
+    uint64_t sequence;
+    std::optional<uint64_t> value_pointer; // Empty represents a tombstone.
+};
+
+enum class LookupKind { missing, deleted, found };
+
+struct Lookup {
+    LookupKind kind;
+    uint64_t pointer = 0;
+    bool operator==(const Lookup& other) const {
+        return kind == other.kind && pointer == other.pointer;
+    }
+};
+
+class Table {
+    std::vector<Record> records_;
+    std::optional<Model> model_;
+
+    Lookup search(uint64_t key, uint64_t snapshot, size_t begin, size_t end) const {
+        const auto limit = records_.begin() + end;
+        auto it = std::lower_bound(records_.begin() + begin, limit, key,
+            [](const Record& record, uint64_t key) { return record.key < key; });
+        for (; it != limit && it->key == key; ++it) {
+            if (it->sequence > snapshot) continue;
+            if (!it->value_pointer) return {LookupKind::deleted};
+            return {LookupKind::found, *it->value_pointer};
+        }
+        return {LookupKind::missing};
+    }
+
+public:
+    Table(std::vector<Record> records, size_t error)
+        : records_(std::move(records)) {
+        std::vector<uint64_t> keys;
+        keys.reserve(records_.size());
+        for (size_t i = 0; i < records_.size(); ++i) {
+            const auto& record = records_[i];
+            if (i > 0) {
+                const auto& prev = records_[i - 1];
+                if (prev.key > record.key ||
+                    (prev.key == record.key && prev.sequence <= record.sequence)) {
+                    throw std::invalid_argument("records must follow internal-key order");
+                }
+            }
+            keys.push_back(record.key);
+        }
+        model_ = Model::train(keys, error);
+    }
+
+    bool learned() const { return model_.has_value(); }
+
+    Lookup get(uint64_t key, uint64_t snapshot, bool use_model) const {
+        if (use_model && model_) {
+            const auto [begin, end] = model_->window(key);
+            const auto result = search(key, snapshot, begin, end);
+            if (result.kind != LookupKind::missing) return result;
+        }
+        return search(key, snapshot, 0, records_.size());
+    }
+};
+
 } // namespace bourbon
+
