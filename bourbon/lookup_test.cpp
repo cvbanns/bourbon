@@ -1,4 +1,5 @@
 #include "lookup.hpp"
+#include "admission.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -52,7 +53,15 @@ int main() {
             }
         }
     }
-    std::cout << "Point lookup checks passed\n";
-}
+    using namespace std::chrono_literals;
+    const LevelHistory history_stats{{40, 10}, 10, 20, 100};
+    check(!admit(49ms, 50ms, std::nullopt, history_stats, 200, 100).train);
+    check(admit(50ms, 50ms, std::nullopt, history_stats, 200, 100).train);
+    const auto decision = admit(50ms, 50ms, LookupCost{50, 15}, history_stats, 200, 300);
+    check(decision.train && decision.net_savings_ns == 100);
+    check(!admit(50ms, 50ms, LookupCost{50, 15}, history_stats, 200, 400).train);
+    check(!admit(50ms, 50ms, LookupCost{50, 15}, history_stats, 200, 401).train);
 
+    std::cout << "Point lookup and admission checks passed\n";
+}
 
