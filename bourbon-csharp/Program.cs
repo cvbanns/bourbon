@@ -1,9 +1,27 @@
 using Bourbon;
 
+if (args is ["--wal-crash-worker", var directory])
+{
+    using var store = new LsmStore(directory);
+    store.Commit([new Mutation(11, [110])]);
+    Console.WriteLine("committed");
+    Thread.Sleep(Timeout.Infinite);
+    return;
+}
+
+if (args is ["--publication-worker", var publicationDirectory, var operation, var commitStage])
+{
+    PublicationChecks.Worker(publicationDirectory, operation, Enum.Parse<CommitStage>(commitStage));
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
 CheckpointChecks.Run();
+LsmChecks.Run();
+SchedulerChecks.Run();
+PublicationChecks.Run();
 
 static void Check(bool condition, string scenario)
 {
