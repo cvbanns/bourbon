@@ -27,6 +27,40 @@ if (args is ["--mixed", var mixedPath])
     return;
 }
 
+if (args is ["--adaptive", var adaptivePath])
+{
+    MixedBenchmark.Run(adaptivePath, adaptive: true);
+    return;
+}
+
+if (args is ["--adaptive-twitter", var sourcePath, var twitterPath])
+{
+    MixedBenchmark.Run(twitterPath, adaptive: true, realTracePath: sourcePath);
+    return;
+}
+
+if (args is ["--adaptive-cloud", var cloudPath, var offsetText, var cloudOutput])
+{
+    int offset = int.Parse(offsetText, System.Globalization.CultureInfo.InvariantCulture);
+    MixedBenchmark.Run(cloudOutput, adaptive: true, realTracePath: cloudPath, cloudOffset: offset);
+    return;
+}
+
+if (args is ["--adaptive-cloud", var longPath, var longOffset, var longOutput, var countText])
+{
+    int offset = int.Parse(longOffset, System.Globalization.CultureInfo.InvariantCulture);
+    int count = int.Parse(countText, System.Globalization.CultureInfo.InvariantCulture);
+    MixedBenchmark.Run(longOutput, adaptive: true, realTracePath: longPath,
+        cloudOffset: offset, operationCount: count);
+    return;
+}
+
+if (args is ["--adaptive-browse", var browsePath, var browseOutput])
+{
+    MixedBenchmark.Run(browseOutput, adaptive: true, realTracePath: browsePath, browseTrace: true);
+    return;
+}
+
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
