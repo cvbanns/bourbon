@@ -3,6 +3,7 @@ using Bourbon;
 CheckLookup();
 CheckAdmission();
 SstableChecks.Run();
+CheckpointChecks.Run();
 
 static void Check(bool condition, string scenario)
 {
