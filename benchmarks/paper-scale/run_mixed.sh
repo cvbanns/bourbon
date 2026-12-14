@@ -52,8 +52,8 @@ run_case() {
   write_ns=$(awk '/^Timer 10:/ {print $3; exit}' "$log")
   fm_reads=$(awk '/^Counter FileModel / {print $3; exit}' "$log")
   base_reads=$(awk '/^Counter Baseline / {print $3; exit}' "$log")
-  flearn_ns=$(awk '/^Counter FileLearn / {print $3; exit}' "$log")
-  comp_ns=$(awk '/^Counter Compaction / {print $3; exit}' "$log")
+  flearn_ns=$(awk '/^Timer 11:/ {print $3; exit}' "$log")
+  comp_ns=$(awk '/^Timer 16:/ {print $3; exit}' "$log")
   printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$dataset" "$records" "$operations" "$wpct" "$pname" "$mode" "$pid" \
     "${wall:-0}" "${read_ns:-0}" "${sstable_ns:-0}" "${write_ns:-0}" \
