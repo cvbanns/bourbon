@@ -40,3 +40,15 @@ To rule out OS page-cache ordering effects, each dataset ran three paired rounds
 | **segmented1p** | 5.20 | 3.88 | **1.34×** | 1.34×–1.36× | 1.337×, 1.339×, 1.360× |
 | **normal** | 5.14 | 3.90 | **1.33×** | 1.32×–1.33× | 1.330×, 1.332×, 1.317× |
 | **segmented10p** | 5.09 | 4.04 | **1.26×** | 1.21×–1.34× | 1.261×, 1.214×, 1.344× |
+
+## Real-World SOSD Keysets (`16M records × 5M lookups × 3 alternating rounds`)
+
+Evaluated three public SOSD real-world distributions (**90,000,000 verified lookups total**). Raw per-round CSV with source URLs and input checksums: [real-datasets.csv](real-datasets.csv).
+
+- **Precision finding on raw `osm_cellids_800M_uint64`:** Raw 64-bit S2 cell IDs (`~4.27 × 10¹⁶`) exceed IEEE-754 `double`'s exact integer range (`2⁵³ ≈ 9.01 × 10¹⁵`), causing upstream `edydfang/Bourbon`'s `GreedyPLR` to fail verification on `00042716759687498861` (mode 8 passed; mode 7 failed). `sosd_osm` below therefore applies an explicit `>> 11` shift to 53-bit range with adjacent deduplication; `sosd_books` (`uint32`) and `sosd_wiki` (`~10⁹` timestamps) are unquantized.
+
+| Dataset | Source | Quantization | Median WiscKey (µs) | Median Bourbon (µs) | Median Speedup | Min–Max | Per-Round (`8→7`, `7→8`, `8→7`) |
+|---|---|---|---:|---:|---:|---|---|
+| **sosd_books** | SOSD books_200M_uint32 (Amazon book sale popularity) | none | 5.61 | 4.19 | **1.34×** | 1.29×–1.37× | 1.374×, 1.339×, 1.289× |
+| **sosd_osm** | SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range) | `>> 11` | 6.16 | 4.66 | **1.31×** | 1.08×–1.43× | 1.435×, 1.314×, 1.081× |
+| **sosd_wiki** | SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps) | none | 6.82 | 5.39 | **1.28×** | 1.20×–1.35× | 1.350×, 1.282×, 1.199× |

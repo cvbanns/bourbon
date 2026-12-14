@@ -1,0 +1,19 @@
+dataset,records,round,order,mode,verified_reads,file_model_lookups,level_model_lookups,total_lookup_ns,source,right_shift,keys_sha256
+sosd_books,16000000,1,1,8,5000000,0,0,25749422016,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_books,16000000,1,2,7,5000000,5000000,0,18742997818,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_books,16000000,2,1,7,5000000,5000000,0,20933755286,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_books,16000000,2,2,8,5000000,0,0,28028519884,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_books,16000000,3,1,8,5000000,0,0,28478938900,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_books,16000000,3,2,7,5000000,5000000,0,22096027677,SOSD books_200M_uint32 (Amazon book sale popularity),0,673fdabd13cad0e95c66158c9c6ed5e5c48c71f8e7f52354b993fc8ebb33f6ae
+sosd_osm,16000000,1,1,8,5000000,0,0,30786688884,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_osm,16000000,1,2,7,5000000,5000000,0,21457717914,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_osm,16000000,2,1,7,5000000,5000000,0,23300163546,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_osm,16000000,2,2,8,5000000,0,0,30624671910,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_osm,16000000,3,1,8,5000000,0,0,32413470364,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_osm,16000000,3,2,7,5000000,5000000,0,29979226240,"SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range)",11,9840a0cf4ad0dd1546aab9492bf9ac70e924a911855c6ec642ffbb20877a5790
+sosd_wiki,16000000,1,1,8,5000000,0,0,36374989347,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
+sosd_wiki,16000000,1,2,7,5000000,5000000,0,26949521431,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
+sosd_wiki,16000000,2,1,7,5000000,5000000,0,26614528236,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
+sosd_wiki,16000000,2,2,8,5000000,0,0,34120720734,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
+sosd_wiki,16000000,3,1,8,5000000,0,0,33054430043,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
+sosd_wiki,16000000,3,2,7,5000000,5000000,0,27576274293,SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps),0,bab3166aedb56d6a0024ecba53c5e4148d6c16650c2ebe119d6959901ace884e
