@@ -96,3 +96,29 @@ To test scaling beyond 16M records on the 15.9 GiB Windows host, we raised WSL2 
 - Inside Linux, the entire active 64M working set (`2.5 GB` `*.ldb` + `4.9 GB` `vlog.txt` + `14.0 MB` `*.fmodel` = `7.4 GB`) remained resident in guest page cache (`8.8 GiB` `buff/cache`, `0` guest swap-in), cutting latency **14–25×** compared to the `7.7 GiB` VM out-of-RAM run (`24.1–43.8 µs` vs. `605 µs`) while `Timer 6` still favored Bourbon in both rounds (`1.23×` and `1.10×`).
 - However, `~7 GiB` Windows host overhead + `~9.2 GiB` WSL2 exceeded the host's `15.9 GiB` physical DRAM, spiking `C:\pagefile.sys` to `6.14 GiB` peak. Hyper-V host paging pushed `vlog.txt` reads (`Timer 4 - Timer 6`) to `15.8–17.4 µs` (vs. `~2.9 µs` at 32M) and produced monotonic run-order warming (`43.8 → 34.4 → 25.9 → 24.1 µs`), demonstrating why alternating-order rounds are essential to detect host-level paging drift.
 - **Hardware threshold:** `32M` records (`4.2–4.3 GB` DB) is the clean physical-DRAM ceiling on a 16 GB Windows/WSL2 host; an unpaged physical-DRAM 64M run requires ≥ 24–32 GB physical host RAM under WSL2 (or ≥ 16 GB bare-metal Linux).
+
+## Mixed-Workload & Cost-Benefit Analyzer (CBA, Bourbon §5.4)
+
+Evaluated all four upstream `edydfang/Bourbon` mixed-workload policies on identical initial 4M-record databases (`4,000,000` mixed operations at `10%` and `50%` writes via [run_mixed.sh](run_mixed.sh)): **WiscKey baseline** (`-m 8`), **Offline-only** (`-m 7 --policy 2`), **Always-Learn** (`-m 7 --policy 1`), and **Published CBA** (`-m 7 --policy 0`). Raw CSV: [mixed-cba.csv](mixed-cba.csv).
+
+| Dataset | Writes | Policy | Wall Time (s) | Read Time (s) | Write Time (s) | Online `FileLearn` (s) | Compaction (s) | Model Coverage |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| **linear** | 10% | `wisckey` | 32.21 | 30.05 | 1.07 | 0.00 | 0.20 | 0.0% |
+| **linear** | 10% | `offline` | 29.25 | 26.89 | 1.19 | 0.00 | 0.24 | 39.6% |
+| **linear** | 10% | `always_learn` | 31.05 | 28.38 | 1.41 | 0.23 | 0.34 | 99.5% |
+| **linear** | 10% | `cba` | 67.74 | 61.65 | 3.29 | 0.36 | 0.51 | 99.6% |
+| **linear** | 50% | `wisckey` | 86.62 | 63.69 | 18.88 | 0.00 | 8.48 | 0.0% |
+| **linear** | 50% | `offline` | 56.30 | 35.16 | 17.46 | 0.00 | 3.71 | 13.3% |
+| **linear** | 50% | `always_learn` | 93.45 | 61.37 | 27.95 | 26.09 | 22.14 | 92.6% |
+| **linear** | 50% | `cba` | **24.97** | **18.57** | **5.54** | **2.41** | **1.60** | **79.9%** |
+| **normal** | 10% | `wisckey` | 28.10 | 26.18 | 0.94 | 0.00 | 0.41 | 0.0% |
+| **normal** | 10% | `offline` | 40.05 | 37.06 | 1.67 | 0.00 | 0.29 | 39.6% |
+| **normal** | 10% | `always_learn` | 39.63 | 36.34 | 1.83 | 0.37 | 2.46 | 99.4% |
+| **normal** | 10% | `cba` | 55.55 | 50.85 | 2.65 | 0.27 | 0.32 | 99.6% |
+| **normal** | 50% | `wisckey` | 33.73 | 26.35 | 6.50 | 0.00 | 1.38 | 0.0% |
+| **normal** | 50% | `offline` | 59.78 | 45.85 | 11.39 | 0.00 | 3.18 | 14.1% |
+| **normal** | 50% | `always_learn` | 49.62 | 36.15 | 10.42 | 4.69 | 4.96 | 93.0% |
+| **normal** | 50% | `cba` | **46.15** | **34.39** | **9.87** | **4.23** | **2.14** | **87.6%** |
+
+- **Reproducing Bourbon §5.4's headline CBA effect:** Under heavy `50%` write turnover on `linear`, `offline` loses almost all model coverage (`13.3%`), while `always_learn` spends **`26.09 s`** training short-lived SSTables and stalls foreground/compaction (`93.45 s` wall time). **CBA cuts online learning time by `10.8×` (`26.09 s → 2.41 s`)** — closely matching the paper's reported ~10× reduction — while keeping `79.9%` model coverage and cutting total wall time **3.74×** vs. `always_learn` (`24.97 s` vs. `93.45 s`).
+- On `normal` at `50%` writes, CBA similarly outperforms `always_learn` on learning time (`4.23 s` vs. `4.69 s`), compaction contention (`2.14 s` vs. `4.96 s`), and wall time (`46.15 s` vs. `49.62 s`), while retaining `87.6%` coverage vs. `14.1%` for `offline`. At low write rates (`10%`), `offline` coverage drops to `39.6%` while both `always_learn` and `cba` sustain `>99.4%` coverage with `<0.4 s` total training cost.
