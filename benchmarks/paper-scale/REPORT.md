@@ -52,3 +52,21 @@ Evaluated three public SOSD real-world distributions (**90,000,000 verified look
 | **sosd_books** | SOSD books_200M_uint32 (Amazon book sale popularity) | none | 5.61 | 4.19 | **1.34×** | 1.29×–1.37× | 1.374×, 1.339×, 1.289× |
 | **sosd_osm** | SOSD osm_cellids_800M_uint64 (OpenStreetMap S2 cell IDs, >> 11 quantized to 53-bit double range) | `>> 11` | 6.16 | 4.66 | **1.31×** | 1.08×–1.43× | 1.435×, 1.314×, 1.081× |
 | **sosd_wiki** | SOSD wiki_ts_200M_uint64 (Wikipedia edit timestamps) | none | 6.82 | 5.39 | **1.28×** | 1.20×–1.35× | 1.350×, 1.282×, 1.199× |
+
+## Error-Bound ($\delta$) & Metadata-Size Sweep (`16M records × 2M lookups`)
+
+Swept `--file_model_error` across $\delta \in \{4, 8, 16, 32\}$ on `segmented10p` and `normal` (225 SSTable `.fmodel` files per DB). Raw CSV: [delta-sweep.csv](delta-sweep.csv).
+
+| Dataset | $\delta$ | Model Files | Metadata Size | Est. Segments | WiscKey (µs) | Bourbon (µs) | Speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **segmented10p** | 4 | 225 | 55.45 MiB | 1,752,916 | 5.82 | 4.42 | **1.32×** |
+| **segmented10p** | 8 | 225 | 26.76 MiB | 686,220 | 6.53 | 4.23 | **1.54×** |
+| **segmented10p** | 16 | 225 | 3.35 MiB | 152,983 | 9.32 | 5.78 | **1.61×** |
+| **segmented10p** | 32 | 225 | 3.35 MiB | 152,983 | 12.21 | 5.59 | **2.18×** |
+| **normal** | 4 | 225 | 32.74 MiB | 705,337 | 11.65 | 7.01 | **1.66×** |
+| **normal** | 8 | 225 | 12.73 MiB | 329,305 | 6.44 | 4.78 | **1.35×** |
+| **normal** | 16 | 225 | 6.02 MiB | 203,103 | 6.40 | 5.05 | **1.27×** |
+| **normal** | 32 | 225 | 4.06 MiB | 166,273 | 6.34 | 4.58 | **1.38×** |
+
+- On `segmented10p`, $\delta = 8$ delivers the lowest absolute Bourbon latency (`4.23 µs`), while $\delta = 16$ cuts metadata **8×** (`26.76 MiB → 3.35 MiB`) by bridging period-10 key jumps and plateaus through $\delta = 32$.
+- On `normal`, increasing $\delta$ from `4` to `32` reduces metadata **8.1×** (`32.74 MiB → 4.06 MiB`) while achieving the fastest Bourbon lookup (`4.58 µs`, `1.38×`).
