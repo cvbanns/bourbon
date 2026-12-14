@@ -7,7 +7,8 @@ records=${RECORDS:-64000000}
 lookups=${LOOKUPS:-10000000}
 rounds=${ROUNDS:-1}
 error_bound=${ERROR_BOUND:-8}
-[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ && "$rounds" =~ ^[0-9]+$ && "$error_bound" =~ ^[0-9]+$ ]]
+prewarm_cache=${PREWARM_CACHE:-0}
+[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ && "$rounds" =~ ^[0-9]+$ && "$error_bound" =~ ^[0-9]+$ && "$prewarm_cache" =~ ^[01]$ ]]
 (( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 && rounds >= 1 && error_bound >= 1 ))
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$scratch" "$out"
@@ -68,6 +69,11 @@ stats = {
 }
 out_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
 PY
+if (( prewarm_cache == 1 )); then
+  cat "$db"/*.ldb "$db"/*.fmodel "$db"/vlog.txt > /dev/null 2>&1 || true
+  echo "=== free -m after PREWARM_CACHE ===" >> "$out/environment.txt"
+  free -m >> "$out/environment.txt"
+fi
 printf 'dataset,records,round,order,mode,verified_reads,file_model_lookups,level_model_lookups,total_lookup_ns\n' > "$out/results.csv"
 
 run() {

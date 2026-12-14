@@ -4,6 +4,7 @@ param(
     [int]$Records = 64000000,
     [int]$Lookups = 10000000,
     [int]$Rounds = 1,
+    [switch]$PrewarmCache,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'benchmark-results')
 )
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,8 @@ $image = 'bourbon-paper-scale:ubuntu-24.04'
 Invoke-Docker build -t $image $PSScriptRoot
 foreach ($name in $Dataset) {
     $run = (New-Item -ItemType Directory -Path (Join-Path $out $name)).FullName
-    Invoke-Docker run --rm --env "RECORDS=$Records" --env "LOOKUPS=$Lookups" --env "ROUNDS=$Rounds" `
+    $prewarm = if ($PrewarmCache) { '1' } else { '0' }
+    Invoke-Docker run --rm --env "RECORDS=$Records" --env "LOOKUPS=$Lookups" --env "ROUNDS=$Rounds" --env "PREWARM_CACHE=$prewarm" `
         --mount "type=bind,source=$PSScriptRoot,target=/source,readonly" `
         --mount "type=bind,source=$run,target=/results" `
         $image $name /tmp/bourbon /results
