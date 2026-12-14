@@ -6,11 +6,23 @@ on:
       records:
         description: Records per synthetic dataset
         required: false
-        default: "16000000"
+        default: "64000000"
       lookups:
         description: Verified lookups per mode
         required: false
         default: "10000000"
+      rounds:
+        description: Alternating-order rounds (1=8->7, 2=8->7 & 7->8)
+        required: false
+        default: "2"
+      error_bound:
+        description: Greedy-PLR file_model_error delta
+        required: false
+        default: "8"
+      prewarm_cache:
+        description: Sequentially pre-warm OS page cache before warmup (0 or 1)
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -26,12 +38,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
       - name: Build and benchmark
         env:
           DATASET: ${{ matrix.dataset }}
-          RECORDS: ${{ inputs.records || '16000000' }}
+          RECORDS: ${{ inputs.records || '64000000' }}
           LOOKUPS: ${{ inputs.lookups || '10000000' }}
+          ROUNDS: ${{ inputs.rounds || '2' }}
+          ERROR_BOUND: ${{ inputs.error_bound || '8' }}
+          PREWARM_CACHE: ${{ inputs.prewarm_cache || '1' }}
         run: bash benchmarks/paper-scale/run.sh "$DATASET" "$RUNNER_TEMP/bourbon" "$GITHUB_WORKSPACE/benchmark-results"
       - name: Upload benchmark evidence
         if: always()
