@@ -1,0 +1,248 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 09a7c91..edd53a0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -234,19 +234,19 @@ target_sources(leveldb
+     "${LEVELDB_PUBLIC_INCLUDE_DIR}/write_batch.h"
+ )
+ 
+-if (!WIN32)
++if (WIN32)
+   target_sources(leveldb
+     PRIVATE
+       "${PROJECT_SOURCE_DIR}/util/env_windows.cc"
+       "${PROJECT_SOURCE_DIR}/util/windows_logger.h"
+   )
+-else (!WIN32)
++else ()
+   target_sources(leveldb
+     PRIVATE
+       "${PROJECT_SOURCE_DIR}/util/env_posix.cc"
+       "${PROJECT_SOURCE_DIR}/util/posix_logger.h"
+   )
+-endif (!WIN32)
++endif (WIN32)
+ 
+ # MemEnv is not part of the interface and could be pulled to a separate library.
+ target_sources(leveldb
+@@ -389,11 +389,11 @@ if(LEVELDB_BUILD_TESTS)
+ 
+     # TODO(costan): This test also uses
+     #               "${PROJECT_SOURCE_DIR}/util/env_{posix|windows}_test_helper.h"
+-    if (!WIN32)
++    if (WIN32)
+       leveldb_test("${PROJECT_SOURCE_DIR}/util/env_windows_test.cc")
+-    else (!WIN32)
++    else ()
+       leveldb_test("${PROJECT_SOURCE_DIR}/util/env_posix_test.cc")
+-    endif (!WIN32)
++    endif (WIN32)
+   endif(NOT BUILD_SHARED_LIBS)
+ endif(LEVELDB_BUILD_TESTS)
+ 
+diff --git a/db/db_impl.cc b/db/db_impl.cc
+index da98288..ee5d5dd 100644
+--- a/db/db_impl.cc
++++ b/db/db_impl.cc
+@@ -1395,7 +1395,7 @@ Status DBImpl::Put(const WriteOptions& o, const Slice& key, const Slice& val) {
+     char buffer[sizeof(uint64_t) + sizeof(uint32_t)];
+     EncodeFixed64(buffer, value_address);
+     EncodeFixed32(buffer + sizeof(uint64_t), val.size());
+-    return DB::Put(o, key, (Slice) {buffer, sizeof(uint64_t) + sizeof(uint32_t)});
++    return DB::Put(o, key, Slice{buffer, sizeof(uint64_t) + sizeof(uint32_t)});
+   } else {
+     return DB::Put(o, key, val);
+   }
+diff --git a/mod/learned_index.cpp b/mod/learned_index.cpp
+index 21661d0..e590fb6 100644
+--- a/mod/learned_index.cpp
++++ b/mod/learned_index.cpp
+@@ -76,7 +76,7 @@ bool LearnedIndexData::Learn() {
+   std::vector<Segment> segs = plr.train(string_keys, !is_level);
+   if (segs.empty()) return false;
+   // fill in a dummy last segment (used in segment binary search)
+-  segs.push_back((Segment){temp, 0, 0});
++  segs.push_back(Segment{temp, 0, 0});
+   string_segments = std::move(segs);
+ 
+   for (auto& str : string_segments) {
+diff --git a/mod/plr.cpp b/mod/plr.cpp
+index 3323342..269ef86 100644
+--- a/mod/plr.cpp
++++ b/mod/plr.cpp
+@@ -17,7 +17,7 @@ struct line
+ get_line(struct point p1, struct point p2) {
+     double a = get_slope(p1, p2);
+     double b = -a * p1.x + p1.y;
+-    struct line l{.a = a, .b = b};
++    struct line l{a, b};
+     return l;
+ }
+ 
+@@ -111,7 +111,7 @@ GreedyPLR::process__(struct point pt, bool file) {
+     if (!(is_above(pt, this->rho_lower) && is_below(pt, this->rho_upper))) {
+       // new point out of error bounds
+         Segment prev_segment = current_segment();
+-        if (!file && (u_int32_t) pt.y % 2 == 1) {
++        if (!file && (uint32_t) pt.y % 2 == 1) {
+           // current point is the largest point in the segments
+             this->s0 = last_pt;
+             this->s1 = pt;
+diff --git a/mod/read_cold.cc b/mod/read_cold.cc
+index 1e2f41f..ab4d449 100644
+--- a/mod/read_cold.cc
++++ b/mod/read_cold.cc
+@@ -12,7 +12,8 @@
+ #include <unistd.h>
+ #include <fstream>
+ #include "../db/version_set.h"
+-#include <cmath>
++#include <cmath>
++#include <numeric>
+ #include <random>
+ 
+ using namespace leveldb;
+@@ -231,7 +232,14 @@ int main(int argc, char *argv[]) {
+             // Load DB
+             // clear existing directory, clear page cache, trim SSD
+             string command = "rm -rf " + db_location;
+-            rc = system(command.c_str());
++#ifdef _WIN32
++            if (options.env->FileExists(db_location)) {
++                std::cerr << "Windows smoke load requires a new database directory" << std::endl;
++                return 2;
++            }
++#else
++            rc = system(command.c_str());
++#endif
+ //            rc = system("sudo fstrim -a -v");
+ //            rc = system("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches");
+ //            cout << "delete and trim complete" << endl;
+@@ -364,7 +372,8 @@ int main(int argc, char *argv[]) {
+ 
+         // perform workloads according to given distribution, read-write percentage, YCSB workload. (If they are set.)
+         instance->StartTimer(13);
+-        uint64_t write_i = 0;
++        uint64_t write_i = 0;
++        uint64_t smoke_reads = 0, smoke_ns = 0;
+         for (int i = 0; i < num_operations; ++i) {
+ 
+             if (start_new_event) {
+@@ -416,7 +425,8 @@ int main(int argc, char *argv[]) {
+                     }
+                 } else {
+                     uint64_t index = use_distribution ? distribution[i] : uniform_dist_file2(e2) % (keys.size() - 1);
+-                    const string& key = keys[index];
++                    const string& key = keys[index];
++                    const auto smoke_start = std::chrono::steady_clock::now();
+                     instance->StartTimer(4);
+                     if (insert_bound != 0 && index > insert_bound) {
+                         // read inserted key
+@@ -427,7 +437,16 @@ int main(int argc, char *argv[]) {
+                     }
+                     instance->PauseTimer(4);
+ 
+-                    //cout << "Get " << key << " : " << value << endl;
++                    if (!copy_out && insert_bound == 0) {
++                        smoke_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
++                            std::chrono::steady_clock::now() - smoke_start).count();
++                        ++smoke_reads;
++                        if (!status.ok() || value.size() != static_cast<size_t>(adgMod::value_size) ||
++                            value.find_first_not_of('0') != string::npos) {
++                            std::cerr << "Smoke validation failed at key " << key << std::endl;
++                            return 3;
++                        }
++                    }
+                     if (!status.ok()) {
+                         cout << key << " Not Found" << endl;
+                         //assert(status.ok() && "File Get Error");
+@@ -498,7 +517,11 @@ int main(int argc, char *argv[]) {
+             times[s].push_back(instance->ReportTime(s));
+         }
+         adgMod::db->WaitForBackground();
+-        sleep(10);
++#ifndef _WIN32
++        sleep(10);
++#endif
++        if (smoke_reads != 0)
++            cout << "Smoke " << smoke_reads << " " << smoke_ns << endl;
+ 
+ 
+ 
+diff --git a/mod/stats.h b/mod/stats.h
+index a1eddf9..39418f4 100644
+--- a/mod/stats.h
++++ b/mod/stats.h
+@@ -9,6 +9,7 @@
+ #define LEVELDB_STATS_H
+ 
+ 
++#include <string>
+ #include <cstdint>
+ #include <map>
+ #include <vector>
+diff --git a/util/env_windows.cc b/util/env_windows.cc
+index 09e3df6..aa364ed 100644
+--- a/util/env_windows.cc
++++ b/util/env_windows.cc
+@@ -376,7 +376,8 @@ class WindowsEnv : public Env {
+                              RandomAccessFile** result) override {
+     *result = nullptr;
+     DWORD desired_access = GENERIC_READ;
+-    DWORD share_mode = FILE_SHARE_READ;
++    const bool vlog = fname.find("vlog.txt") != std::string::npos;
++    DWORD share_mode = vlog ? FILE_SHARE_READ | FILE_SHARE_WRITE : FILE_SHARE_READ;
+     DWORD file_flags = FILE_ATTRIBUTE_READONLY;
+ 
+     ScopedHandle handle =
+@@ -385,7 +386,7 @@ class WindowsEnv : public Env {
+     if (!handle.is_valid()) {
+       return WindowsError(fname, ::GetLastError());
+     }
+-    if (!mmap_limiter_.Acquire()) {
++    if (vlog || !mmap_limiter_.Acquire()) {
+       *result = new WindowsRandomAccessFile(fname, std::move(handle));
+       return Status::OK();
+     }
+@@ -419,12 +420,13 @@ class WindowsEnv : public Env {
+ 
+   Status NewWritableFile(const std::string& fname,
+                          WritableFile** result) override {
+-    DWORD desired_access = GENERIC_WRITE;
+-    DWORD share_mode = 0;
++    const bool vlog = fname.find("vlog.txt") != std::string::npos;
++    DWORD desired_access = vlog ? FILE_APPEND_DATA : GENERIC_WRITE;
++    DWORD share_mode = vlog ? FILE_SHARE_READ | FILE_SHARE_WRITE : 0;
+ 
+     ScopedHandle handle =
+         ::CreateFileA(fname.c_str(), desired_access, share_mode, nullptr,
+-                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++                      vlog ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+     if (!handle.is_valid()) {
+       *result = nullptr;
+       return WindowsError(fname, ::GetLastError());
+diff --git a/windows-smoke-compat/unistd.h b/windows-smoke-compat/unistd.h
+new file mode 100644
+index 0000000..fc4690b
+--- /dev/null
++++ b/windows-smoke-compat/unistd.h
+@@ -0,0 +1,11 @@
++#pragma once
++#include <chrono>
++#include <thread>
++inline unsigned sleep(unsigned seconds) {
++  std::this_thread::sleep_for(std::chrono::seconds(seconds));
++  return 0;
++}
++inline int usleep(unsigned microseconds) {
++  std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
++  return 0;
++}
+diff --git a/windows-smoke-compat/x86intrin.h b/windows-smoke-compat/x86intrin.h
+new file mode 100644
+index 0000000..792c913
+--- /dev/null
++++ b/windows-smoke-compat/x86intrin.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include <intrin.h>
