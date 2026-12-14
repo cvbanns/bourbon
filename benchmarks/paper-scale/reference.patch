@@ -89,56 +89,152 @@ index 3323342..269ef86 100644
              this->s0 = last_pt;
              this->s1 = pt;
 diff --git a/mod/read_cold.cc b/mod/read_cold.cc
-index 1e2f41f..ab4d449 100644
+index 1e2f41f..dfaf69a 100644
 --- a/mod/read_cold.cc
 +++ b/mod/read_cold.cc
-@@ -12,7 +12,8 @@
+@@ -12,7 +12,9 @@
  #include <unistd.h>
  #include <fstream>
  #include "../db/version_set.h"
--#include <cmath>
-+#include <cmath>
++#include <algorithm>
+ #include <cmath>
 +#include <numeric>
  #include <random>
  
  using namespace leveldb;
-@@ -231,7 +232,14 @@ int main(int argc, char *argv[]) {
+@@ -150,23 +152,11 @@ int main(int argc, char *argv[]) {
+ 
+ 
+     vector<string> keys;
++    string compact_keys;
++    size_t compact_key_size = 0;
++    bool compact_read_only = false;
+     vector<uint64_t> distribution;
+     vector<int> ycsb_is_write;
+-    //keys.reserve(100000000000 / adgMod::value_size);
+-    if (!input_filename.empty()) {
+-        ifstream input(input_filename);
+-        string key;
+-        while (input >> key) {
+-            string the_key = generate_key(key);
+-            keys.push_back(std::move(the_key));
+-        }
+-        //adgMod::key_size = (int) keys.front().size();
+-    } else {
+-        std::uniform_int_distribution<uint64_t> udist_key(0, 999999999999999);
+-        for (int i = 0; i < 1000000; ++i) {
+-            keys.push_back(generate_key(to_string(udist_key(e2))));
+-        }
+-    }
+ 
+     if (!distribution_filename.empty()) {
+         use_distribution = true;
+@@ -190,6 +180,57 @@ int main(int argc, char *argv[]) {
+     }
+     bool copy_out = num_mix != 0 || use_ycsb;
+ 
++    //keys.reserve(100000000000 / adgMod::value_size);
++    if (!input_filename.empty()) {
++        if (!fresh_write && use_distribution && !copy_out && insert_bound == 0) {
++            compact_read_only = true;
++            const size_t ops = std::min<size_t>(distribution.size(), static_cast<size_t>(num_operations));
++            vector<uint64_t> needed(distribution.begin(), distribution.begin() + ops);
++            std::sort(needed.begin(), needed.end());
++            needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
++            compact_key_size = static_cast<size_t>(adgMod::key_size);
++            compact_keys.reserve(needed.size() * compact_key_size);
++            ifstream input(input_filename);
++            string key;
++            uint64_t line_idx = 0;
++            size_t pos = 0;
++            while (pos < needed.size() && (input >> key)) {
++                if (line_idx == needed[pos]) {
++                    string the_key = generate_key(key);
++                    if (the_key.size() != compact_key_size) {
++                        std::cerr << "Compact key size mismatch: got " << the_key.size()
++                                  << ", expected " << compact_key_size << std::endl;
++                        return 4;
++                    }
++                    compact_keys.append(the_key);
++                    ++pos;
++                }
++                ++line_idx;
++            }
++            if (pos != needed.size()) {
++                std::cerr << "Compact key loading failed: missing trace indices" << std::endl;
++                return 4;
++            }
++            for (size_t i = 0; i < ops; ++i) {
++                auto it = std::lower_bound(needed.begin(), needed.end(), distribution[i]);
++                distribution[i] = static_cast<uint64_t>(it - needed.begin());
++            }
++        } else {
++            ifstream input(input_filename);
++            string key;
++            while (input >> key) {
++                string the_key = generate_key(key);
++                keys.push_back(std::move(the_key));
++            }
++        }
++        //adgMod::key_size = (int) keys.front().size();
++    } else {
++        std::uniform_int_distribution<uint64_t> udist_key(0, 999999999999999);
++        for (int i = 0; i < 1000000; ++i) {
++            keys.push_back(generate_key(to_string(udist_key(e2))));
++        }
++    }
++
+     adgMod::Stats* instance = adgMod::Stats::GetInstance();
+     vector<vector<size_t>> times(20);
+     string values(1024 * 1024, '0');
+@@ -209,8 +250,9 @@ int main(int argc, char *argv[]) {
+ //        }
+ 
+         db_location = db_location_copy;
+-        std::uniform_int_distribution<uint64_t > uniform_dist_file(0, (uint64_t) keys.size() - 1);
+-        std::uniform_int_distribution<uint64_t > uniform_dist_file2(0, (uint64_t) keys.size() - 1);
++        const uint64_t max_key_idx = keys.empty() ? 0 : static_cast<uint64_t>(keys.size() - 1);
++        std::uniform_int_distribution<uint64_t > uniform_dist_file(0, max_key_idx);
++        std::uniform_int_distribution<uint64_t > uniform_dist_file2(0, max_key_idx);
+         std::uniform_int_distribution<uint64_t > uniform_dist_value(0, (uint64_t) values.size() - adgMod::value_size - 1);
+ 
+         DB* db;
+@@ -231,7 +273,14 @@ int main(int argc, char *argv[]) {
              // Load DB
              // clear existing directory, clear page cache, trim SSD
              string command = "rm -rf " + db_location;
--            rc = system(command.c_str());
 +#ifdef _WIN32
 +            if (options.env->FileExists(db_location)) {
 +                std::cerr << "Windows smoke load requires a new database directory" << std::endl;
 +                return 2;
 +            }
 +#else
-+            rc = system(command.c_str());
+             rc = system(command.c_str());
 +#endif
  //            rc = system("sudo fstrim -a -v");
  //            rc = system("sync; echo 3 | sudo tee /proc/sys/vm/drop_caches");
  //            cout << "delete and trim complete" << endl;
-@@ -364,7 +372,8 @@ int main(int argc, char *argv[]) {
- 
+@@ -365,6 +414,7 @@ int main(int argc, char *argv[]) {
          // perform workloads according to given distribution, read-write percentage, YCSB workload. (If they are set.)
          instance->StartTimer(13);
--        uint64_t write_i = 0;
-+        uint64_t write_i = 0;
+         uint64_t write_i = 0;
 +        uint64_t smoke_reads = 0, smoke_ns = 0;
          for (int i = 0; i < num_operations; ++i) {
  
              if (start_new_event) {
-@@ -416,7 +425,8 @@ int main(int argc, char *argv[]) {
+@@ -416,7 +466,10 @@ int main(int argc, char *argv[]) {
                      }
                  } else {
                      uint64_t index = use_distribution ? distribution[i] : uniform_dist_file2(e2) % (keys.size() - 1);
 -                    const string& key = keys[index];
-+                    const string& key = keys[index];
++                    Slice key = compact_read_only
++                        ? Slice(compact_keys.data() + index * compact_key_size, compact_key_size)
++                        : Slice(keys[index]);
 +                    const auto smoke_start = std::chrono::steady_clock::now();
                      instance->StartTimer(4);
                      if (insert_bound != 0 && index > insert_bound) {
                          // read inserted key
-@@ -427,7 +437,16 @@ int main(int argc, char *argv[]) {
+@@ -427,9 +480,18 @@ int main(int argc, char *argv[]) {
                      }
                      instance->PauseTimer(4);
  
@@ -149,20 +245,22 @@ index 1e2f41f..ab4d449 100644
 +                        ++smoke_reads;
 +                        if (!status.ok() || value.size() != static_cast<size_t>(adgMod::value_size) ||
 +                            value.find_first_not_of('0') != string::npos) {
-+                            std::cerr << "Smoke validation failed at key " << key << std::endl;
++                            std::cerr << "Smoke validation failed at key " << key.ToString() << std::endl;
 +                            return 3;
 +                        }
 +                    }
                      if (!status.ok()) {
-                         cout << key << " Not Found" << endl;
+-                        cout << key << " Not Found" << endl;
++                        cout << key.ToString() << " Not Found" << endl;
                          //assert(status.ok() && "File Get Error");
-@@ -498,7 +517,11 @@ int main(int argc, char *argv[]) {
+                     }
+                 }
+@@ -498,7 +560,11 @@ int main(int argc, char *argv[]) {
              times[s].push_back(instance->ReportTime(s));
          }
          adgMod::db->WaitForBackground();
--        sleep(10);
 +#ifndef _WIN32
-+        sleep(10);
+         sleep(10);
 +#endif
 +        if (smoke_reads != 0)
 +            cout << "Smoke " << smoke_reads << " " << smoke_ns << endl;
@@ -170,7 +268,7 @@ index 1e2f41f..ab4d449 100644
  
  
 diff --git a/mod/stats.h b/mod/stats.h
-index a1eddf9..39418f4 100644
+index a1eddf9..33cd06d 100644
 --- a/mod/stats.h
 +++ b/mod/stats.h
 @@ -9,6 +9,7 @@
