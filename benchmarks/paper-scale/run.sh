@@ -6,8 +6,9 @@ out=$3
 records=${RECORDS:-64000000}
 lookups=${LOOKUPS:-10000000}
 rounds=${ROUNDS:-1}
-[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ && "$rounds" =~ ^[0-9]+$ ]]
-(( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 && rounds >= 1 ))
+error_bound=${ERROR_BOUND:-8}
+[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ && "$rounds" =~ ^[0-9]+$ && "$error_bound" =~ ^[0-9]+$ ]]
+(( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 && rounds >= 1 && error_bound >= 1 ))
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$scratch" "$out"
 scratch=$(realpath "$scratch")
@@ -44,9 +45,29 @@ sha256sum "$scratch/keys.txt" "$scratch/trace.txt" > "$out/inputs.sha256"
 exe="$scratch/build/read_cold"
 db="$scratch/database"
 [[ ! -e "$db" ]]
-common=(-f "$scratch/keys.txt" -k "$key_size" -v 64 -d "$db" --change_level_load)
+common=(-f "$scratch/keys.txt" -k "$key_size" -v 64 -d "$db" --change_level_load --file_model_error "$error_bound")
 "$exe" "${common[@]}" -w -m 7 > "$out/load.log" 2>&1
 du -sh "$db" >> "$out/environment.txt"
+python3 - "$db" "$error_bound" "$out/model_stats.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+db, delta, out_path = Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
+fmodels = sorted(db.glob("*.fmodel"))
+total_bytes = sum(p.stat().st_size for p in fmodels)
+total_segments = 0
+for p in fmodels:
+    lines = [l for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+    # Each .fmodel file ends with 1 metadata line (size/meta) and 1 dummy segment line; count raw data lines.
+    total_segments += max(0, len(lines) - 2)
+stats = {
+    "error_bound": delta,
+    "model_files": len(fmodels),
+    "model_metadata_bytes": total_bytes,
+    "estimated_segments": total_segments,
+}
+out_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+PY
 printf 'dataset,records,round,order,mode,verified_reads,file_model_lookups,level_model_lookups,total_lookup_ns\n' > "$out/results.csv"
 
 run() {
