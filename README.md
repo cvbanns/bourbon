@@ -19,6 +19,7 @@ Full analysis, hardware environment, and input checksums: [benchmarks/paper-scal
 ## Repository Map
 
 - [Canonical research roadmap](Bourbon%20Canonical%20Implementation%20Roadmap.md)
-- [Linux paper-scale benchmark runner and Figure 9 report](benchmarks/paper-scale/REPORT.md)
+- [Linux paper-scale benchmark report (Figure 9, 3-round alternating validation, SOSD real keysets, and δ sweep)](benchmarks/paper-scale/REPORT.md)
+- [C++17 model comparison (Greedy-PLR vs. PGM-index vs. RadixSpline)](bourbon/MODEL_COMPARISON.md)
 - [C++17 prototype and correctness checks](bourbon/README.md)
 - [C#/.NET 8 implementation, verification, and benchmarks](bourbon-csharp/README.md)
