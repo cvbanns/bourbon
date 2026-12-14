@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dataset=$1
+scratch=$2
+out=$3
+records=${RECORDS:-64000000}
+lookups=${LOOKUPS:-10000000}
+[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ ]]
+(( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 ))
+src=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$scratch" "$out"
+scratch=$(realpath "$scratch")
+out=$(realpath "$out")
+pin=a51084b349e50f18b006aecddf58a163fce25ffd
+
+{
+  echo "dataset=$dataset records=$records lookups=$lookups revision=$pin"
+  uname -a
+  lscpu
+  free -m
+  df -h "$scratch"
+  g++ --version
+  cmake --version
+} > "$out/environment.txt"
+git -c advice.detachedHead=false clone -q https://github.com/edydfang/Bourbon.git "$scratch/reference"
+git -C "$scratch/reference" checkout -q "$pin"
+# Use the prior lookup validation patch and retain the native POSIX Env.
+git -C "$scratch/reference" apply "$src/reference.patch"
+cmake -S "$scratch/reference" -B "$scratch/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="-include cstdint" \
+  -DLEVELDB_BUILD_TESTS=ON -DLEVELDB_BUILD_BENCHMARKS=OFF -DLEVEL_SWITCH=ON > "$out/configure.log" 2>&1
+cmake --build "$scratch/build" --target read_cold -j 2 > "$out/build.log" 2>&1
+g++ -O3 -std=c++17 "$src/generate.cpp" -o "$scratch/generate"
+"$scratch/generate" "$dataset" "$records" "$lookups" "$scratch"
+sha256sum "$scratch/keys.txt" "$scratch/trace.txt" > "$out/inputs.sha256"
+exe="$scratch/build/read_cold"
+db="$scratch/database"
+[[ ! -e "$db" ]]
+common=(-f "$scratch/keys.txt" -k 16 -v 64 -d "$db" --change_level_load)
+"$exe" "${common[@]}" -w -m 7 > "$out/load.log" 2>&1
+du -sh "$db" >> "$out/environment.txt"
+printf 'dataset,records,round,order,mode,verified_reads,file_model_lookups,level_model_lookups,total_lookup_ns\n' > "$out/results.csv"
+
+run() {
+  local label=$1 order=$2 mode=$3 operations=$4
+  local log="$out/$label-mode-$mode.log"
+  "$exe" "${common[@]}" -m "$mode" -n "$((operations / 1000))" \
+    --distribution "$scratch/trace.txt" > "$log" 2>&1
+  local checked elapsed file_hits level_hits
+  read -r _ checked elapsed < <(grep '^Smoke ' "$log")
+  file_hits=$(awk '/^Counter FileModel / {print $3}' "$log")
+  level_hits=$(awk '/^Counter LevelModelUse / {print $3}' "$log")
+  [[ "$checked" == "$operations" && "$level_hits" == 0 ]]
+  if ((mode == 7)); then
+    ((file_hits > 0))
+  else
+    [[ "$file_hits" == 0 ]]
+  fi
+  if [[ "$label" != warmup ]]; then
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$dataset" "$records" "$label" \
+      "$order" "$mode" "$checked" "$file_hits" "$level_hits" "$elapsed" >> "$out/results.csv"
+  fi
+}
+
+warmup=$((lookups / 10 / 1000 * 1000))
+((warmup >= 1000)) || warmup=1000
+run warmup 1 8 "$warmup"
+run warmup 2 7 "$warmup"
+run 1 1 8 "$lookups"
+run 1 2 7 "$lookups"
+cat "$out/results.csv"
