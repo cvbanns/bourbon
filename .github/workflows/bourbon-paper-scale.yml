@@ -1,0 +1,42 @@
+name: Bourbon paper-scale Linux benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      records:
+        description: Records per synthetic dataset
+        required: false
+        default: "16000000"
+      lookups:
+        description: Verified lookups per mode
+        required: false
+        default: "10000000"
+
+permissions:
+  contents: read
+
+jobs:
+  paper-scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [linear, segmented1p, segmented10p, normal]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build and benchmark
+        env:
+          DATASET: ${{ matrix.dataset }}
+          RECORDS: ${{ inputs.records || '16000000' }}
+          LOOKUPS: ${{ inputs.lookups || '10000000' }}
+        run: bash benchmarks/paper-scale/run.sh "$DATASET" "$RUNNER_TEMP/bourbon" "$GITHUB_WORKSPACE/benchmark-results"
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bourbon-${{ matrix.dataset }}
+          path: benchmark-results/
+          if-no-files-found: warn
