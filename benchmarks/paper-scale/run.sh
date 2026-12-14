@@ -5,8 +5,9 @@ scratch=$2
 out=$3
 records=${RECORDS:-64000000}
 lookups=${LOOKUPS:-10000000}
-[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ ]]
-(( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 ))
+rounds=${ROUNDS:-1}
+[[ "$records" =~ ^[0-9]+$ && "$lookups" =~ ^[0-9]+$ && "$rounds" =~ ^[0-9]+$ ]]
+(( records >= 100000 && lookups >= 1000 && lookups % 1000 == 0 && rounds >= 1 ))
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$scratch" "$out"
 scratch=$(realpath "$scratch")
@@ -66,6 +67,13 @@ warmup=$((lookups / 10 / 1000 * 1000))
 ((warmup >= 1000)) || warmup=1000
 run warmup 1 8 "$warmup"
 run warmup 2 7 "$warmup"
-run 1 1 8 "$lookups"
-run 1 2 7 "$lookups"
+for ((r = 1; r <= rounds; r++)); do
+  if (( r % 2 == 1 )); then
+    run "$r" 1 8 "$lookups"
+    run "$r" 2 7 "$lookups"
+  else
+    run "$r" 1 7 "$lookups"
+    run "$r" 2 8 "$lookups"
+  fi
+done
 cat "$out/results.csv"
