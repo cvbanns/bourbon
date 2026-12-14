@@ -70,3 +70,29 @@ Swept `--file_model_error` across $\delta \in \{4, 8, 16, 32\}$ on `segmented10p
 
 - On `segmented10p`, $\delta = 8$ delivers the lowest absolute Bourbon latency (`4.23 µs`), while $\delta = 16$ cuts metadata **8×** (`26.76 MiB → 3.35 MiB`) by bridging period-10 key jumps and plateaus through $\delta = 32$.
 - On `normal`, increasing $\delta$ from `4` to `32` reduces metadata **8.1×** (`32.74 MiB → 4.06 MiB`) while achieving the fastest Bourbon lookup (`4.58 µs`, `1.38×`).
+
+## Scaling to 32M Physical-DRAM & 64M Memory-Boundary Analysis (`11.68 GiB` WSL2 VM)
+
+To test scaling beyond 16M records on the 15.9 GiB Windows host, we raised WSL2 RAM to `12 GB` (`11.68 GiB` visible inside Linux), patched `read_cold.cc` to stream only trace-referenced keys into a compact flat buffer (cutting read-only driver RSS from `~6.2 GiB` to `~0.3 GiB` with zero changes to LevelDB or Bourbon internals), and added symmetric sequential OS page-cache pre-warming (`PREWARM_CACHE=1`). Raw per-round CSV: [scaling-32m-64m.csv](scaling-32m-64m.csv).
+
+### 32M-Record Physical-DRAM Suite (`4.2–4.3 GB` DB, `5M` lookups × 2 alternating rounds = 80M verified lookups)
+
+| Dataset | DB Size | Models | Mean WiscKey (µs) | Mean Bourbon (µs) | Mean Speedup | Per-Round (`8→7`, `7→8`) | SSTable Search (`Timer 6`) |
+|---|---|---:|---:|---:|---:|---|---:|
+| **linear** | 4.2 GB | 7.01 MB | 6.06 | 4.75 | **1.28×** | 1.41×, 1.15× | **1.92×** (3.06 → 1.60 µs) |
+| **segmented1p** | 4.2 GB | 13.62 MB | 6.35 | 4.46 | **1.42×** | 1.21×, 1.64× | **1.90×** (3.15 → 1.66 µs) |
+| **normal** | 4.3 GB | 26.72 MB | 6.21 | 4.40 | **1.41×** | 1.52×, 1.29× | **1.86×** (3.03 → 1.62 µs) |
+| **segmented10p** | 4.3 GB | 56.46 MB | 6.30 | 4.37 | **1.44×** | 1.30×, 1.56× | **1.83×** (3.13 → 1.71 µs) |
+
+- Every dataset beats WiscKey in **both** alternating orders (`8→7` and `7→8`) at double our 16M database scale, and `Timer 6` preserves Figure 9(a)'s exact monotonic SSTable-search ranking (`1.92× > 1.90× > 1.86× > 1.83×`).
+
+### 64M-Record Host-RAM Boundary (`linear`, `8.4 GB` DB, `10M` lookups × 2 alternating rounds = 40M verified lookups)
+
+| Round (Order) | WiscKey (µs) | Bourbon (µs) | Total Speedup | `Timer 6` WiscKey → Bourbon | `Timer 6` Speedup |
+|---|---:|---:|---:|---:|---:|
+| Round 1 (`8→7`) | 43.81 | 34.38 | 1.27× | 9.91 → 8.05 µs | **1.23×** |
+| Round 2 (`7→8`) | 24.11 | 25.93 | 0.93× | 7.27 → 6.63 µs | **1.10×** |
+
+- Inside Linux, the entire active 64M working set (`2.5 GB` `*.ldb` + `4.9 GB` `vlog.txt` + `14.0 MB` `*.fmodel` = `7.4 GB`) remained resident in guest page cache (`8.8 GiB` `buff/cache`, `0` guest swap-in), cutting latency **14–25×** compared to the `7.7 GiB` VM out-of-RAM run (`24.1–43.8 µs` vs. `605 µs`) while `Timer 6` still favored Bourbon in both rounds (`1.23×` and `1.10×`).
+- However, `~7 GiB` Windows host overhead + `~9.2 GiB` WSL2 exceeded the host's `15.9 GiB` physical DRAM, spiking `C:\pagefile.sys` to `6.14 GiB` peak. Hyper-V host paging pushed `vlog.txt` reads (`Timer 4 - Timer 6`) to `15.8–17.4 µs` (vs. `~2.9 µs` at 32M) and produced monotonic run-order warming (`43.8 → 34.4 → 25.9 → 24.1 µs`), demonstrating why alternating-order rounds are essential to detect host-level paging drift.
+- **Hardware threshold:** `32M` records (`4.2–4.3 GB` DB) is the clean physical-DRAM ceiling on a 16 GB Windows/WSL2 host; an unpaged physical-DRAM 64M run requires ≥ 24–32 GB physical host RAM under WSL2 (or ≥ 16 GB bare-metal Linux).
