@@ -29,3 +29,14 @@ Raw CSV with exact nanosecond totals and SHA-256 hashes of `keys.txt` and `trace
 3. **Hard memory-cliff transition at 64M records (8.4 GB DB > 6.6 GiB available VM RAM):**
    - At 64M records inside Docker's default 7.7 GiB WSL2 memory cap, the 8.4 GB database overflows OS page cache. Lookup latency jumps ~110× (`5.44 µs → 605.48 µs`), `Timer 4` (storage I/O) accounts for 99.6% of total time, and end-to-end speedup collapses to **`1.003×`** (`3h 55m` wall time for one dataset).
    - Reproducing Figure 9's in-memory regime at 64M records requires raising the Linux host/VM memory budget above ~12 GB (via `~/.wslconfig` or a 16+ GB Linux machine) so the 8.4 GB database stays resident in page cache.
+
+## Paired 3-Round Alternating-Order Validation (`16M records × 5M lookups × 3 rounds`)
+
+To rule out OS page-cache ordering effects, each dataset ran three paired rounds alternating execution order (`Round 1: 8→7`, `Round 2: 7→8`, `Round 3: 8→7`; **120,000,000 verified lookups total**). Raw per-round data: [paired-rounds.csv](paired-rounds.csv).
+
+| Dataset | Median WiscKey (µs) | Median Bourbon (µs) | Median Speedup | Min–Max Speedup | Per-Round Speedups (`8→7`, `7→8`, `8→7`) |
+|---|---:|---:|---:|---|---|
+| **linear** | 5.15 | 3.70 | **1.40×** | 1.24×–1.40× | 1.404×, 1.401×, 1.244× |
+| **segmented1p** | 5.20 | 3.88 | **1.34×** | 1.34×–1.36× | 1.337×, 1.339×, 1.360× |
+| **normal** | 5.14 | 3.90 | **1.33×** | 1.32×–1.33× | 1.330×, 1.332×, 1.317× |
+| **segmented10p** | 5.09 | 4.04 | **1.26×** | 1.21×–1.34× | 1.261×, 1.214×, 1.344× |
