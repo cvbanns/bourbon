@@ -26,7 +26,7 @@ pin=a51084b349e50f18b006aecddf58a163fce25ffd
 git -c advice.detachedHead=false clone -q https://github.com/edydfang/Bourbon.git "$scratch/reference"
 git -C "$scratch/reference" checkout -q "$pin"
 # Use the prior lookup validation patch and retain the native POSIX Env.
-git -C "$scratch/reference" apply "$src/reference.patch"
+git -C "$scratch/reference" apply --ignore-whitespace "$src/reference.patch"
 cmake -S "$scratch/reference" -B "$scratch/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS="-include cstdint" \
   -DLEVELDB_BUILD_TESTS=ON -DLEVELDB_BUILD_BENCHMARKS=OFF -DLEVEL_SWITCH=ON > "$out/configure.log" 2>&1
