@@ -1,0 +1,24 @@
+param(
+    [ValidateSet('linear','segmented1p','segmented10p','normal')]
+    [string[]]$Dataset = @('linear','segmented1p','segmented10p','normal'),
+    [int]$Records = 64000000,
+    [int]$Lookups = 10000000,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'benchmark-results')
+)
+$ErrorActionPreference = 'Stop'
+function Invoke-Docker {
+    & docker @args
+    if ($LASTEXITCODE -ne 0) { throw "Docker command failed with exit code $LASTEXITCODE." }
+}
+$os = Invoke-Docker info --format '{{.OSType}}'
+if ($os -ne 'linux') { throw 'Docker must be running in Linux containers mode.' }
+$out = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+$image = 'bourbon-paper-scale:ubuntu-24.04'
+Invoke-Docker build -t $image $PSScriptRoot
+foreach ($name in $Dataset) {
+    $run = (New-Item -ItemType Directory -Path (Join-Path $out $name)).FullName
+    Invoke-Docker run --rm --env "RECORDS=$Records" --env "LOOKUPS=$Lookups" `
+        --mount "type=bind,source=$PSScriptRoot,target=/source,readonly" `
+        --mount "type=bind,source=$run,target=/results" `
+        $image $name /tmp/bourbon /results
+}

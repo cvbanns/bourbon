@@ -3,3 +3,4 @@
 **/build/
 .vs/
 CMakeUserPresets.json
+benchmarks/paper-scale/benchmark-results/
