@@ -12,6 +12,15 @@ int main(int argc, char** argv) {
     const auto count = std::stoull(argv[2]);
     const auto requests = std::stoull(argv[3]);
     const std::string directory = argv[4];
+    if (kind == "trace_only") {
+        std::ofstream trace(directory + "/trace.txt");
+        if (!trace) return 3;
+        std::mt19937_64 gen(507);
+        std::uniform_int_distribution<uint64_t> sample(0, count - 1);
+        for (uint64_t i = 0; i < requests; ++i) trace << sample(gen) << '\n';
+        trace.close();
+        return trace ? 0 : 5;
+    }
     std::ofstream keys(directory + "/keys.txt");
     std::ofstream trace(directory + "/trace.txt");
     if (!keys || !trace) return 3;

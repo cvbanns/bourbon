@@ -32,12 +32,19 @@ cmake -S "$scratch/reference" -B "$scratch/build" -G Ninja -DCMAKE_BUILD_TYPE=Re
   -DLEVELDB_BUILD_TESTS=ON -DLEVELDB_BUILD_BENCHMARKS=OFF -DLEVEL_SWITCH=ON > "$out/configure.log" 2>&1
 cmake --build "$scratch/build" --target read_cold -j 2 > "$out/build.log" 2>&1
 g++ -O3 -std=c++17 "$src/generate.cpp" -o "$scratch/generate"
-"$scratch/generate" "$dataset" "$records" "$lookups" "$scratch"
+key_size=${KEY_SIZE:-16}
+if [[ "$dataset" == sosd_* ]]; then
+  python3 "$src/extract_sosd.py" "$dataset" "$records" "$lookups" "$scratch" > "$out/dataset_meta.json"
+  key_size=$(python3 -c "import json; print(json.load(open('$out/dataset_meta.json'))['recommended_key_size'])")
+  "$scratch/generate" trace_only "$records" "$lookups" "$scratch"
+else
+  "$scratch/generate" "$dataset" "$records" "$lookups" "$scratch"
+fi
 sha256sum "$scratch/keys.txt" "$scratch/trace.txt" > "$out/inputs.sha256"
 exe="$scratch/build/read_cold"
 db="$scratch/database"
 [[ ! -e "$db" ]]
-common=(-f "$scratch/keys.txt" -k 16 -v 64 -d "$db" --change_level_load)
+common=(-f "$scratch/keys.txt" -k "$key_size" -v 64 -d "$db" --change_level_load)
 "$exe" "${common[@]}" -w -m 7 > "$out/load.log" 2>&1
 du -sh "$db" >> "$out/environment.txt"
 printf 'dataset,records,round,order,mode,verified_reads,file_model_lookups,level_model_lookups,total_lookup_ns\n' > "$out/results.csv"

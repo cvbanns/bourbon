@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('linear','segmented1p','segmented10p','normal')]
+    [ValidateSet('linear','segmented1p','segmented10p','normal','sosd_books','sosd_osm','sosd_wiki')]
     [string[]]$Dataset = @('linear','segmented1p','segmented10p','normal'),
     [int]$Records = 64000000,
     [int]$Lookups = 10000000,
