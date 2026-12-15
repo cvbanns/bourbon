@@ -122,3 +122,16 @@ Evaluated all four upstream `edydfang/Bourbon` mixed-workload policies on identi
 
 - **Reproducing Bourbon §5.4's headline CBA effect:** Under heavy `50%` write turnover on `linear`, `offline` loses almost all model coverage (`13.3%`), while `always_learn` spends **`26.09 s`** training short-lived SSTables and stalls foreground/compaction (`93.45 s` wall time). **CBA cuts online learning time by `10.8×` (`26.09 s → 2.41 s`)** — closely matching the paper's reported ~10× reduction — while keeping `79.9%` model coverage and cutting total wall time **3.74×** vs. `always_learn` (`24.97 s` vs. `93.45 s`).
 - On `normal` at `50%` writes, CBA similarly outperforms `always_learn` on learning time (`4.23 s` vs. `4.69 s`), compaction contention (`2.14 s` vs. `4.96 s`), and wall time (`46.15 s` vs. `49.62 s`), while retaining `87.6%` coverage vs. `14.1%` for `offline`. At low write rates (`10%`), `offline` coverage drops to `39.6%` while both `always_learn` and `cba` sustain `>99.4%` coverage with `<0.4 s` total training cost.
+
+## Full 64M-Record Cloud NVMe Suite (GitHub Actions `ubuntu-24.04`, Run `49231483545`)
+
+Dispatched [bourbon-paper-scale.yml](../../.github/workflows/bourbon-paper-scale.yml) across all four Figure 9 synthetic distributions at full **64,000,000-record paper scale** (`10,000,000` lookups × 2 alternating rounds = **160,000,000 verified lookups total**, `PREWARM_CACHE=1`) on GitHub Actions `ubuntu-24.04` runners (`AMD EPYC 7763`, `7.93 GiB` RAM, cloud NVMe). Raw per-round CSV: [results-64m-cloud.csv](results-64m-cloud.csv).
+
+| Dataset | DB Size | Models | Mean WiscKey (µs) | Mean Bourbon (µs) | Mean Total Speedup | Per-Round (`8→7`, `7→8`) | SSTable Search (`Timer 6`) |
+|---|---|---:|---:|---:|---:|---|---:|
+| **linear** | 8.4 GB | 14.02 MB | 30.35 | 27.26 | **1.11×** | 1.12×, 1.11× | **1.75×** (4.99 → 2.86 µs) |
+| **segmented1p** | 8.4 GB | 27.63 MB | 34.49 | 32.76 | **1.05×** | 1.07×, 1.04× | **1.37×** (4.67 → 3.41 µs) |
+| **segmented10p** | 8.5 GB | 113.28 MB | 43.27 | 38.94 | **1.11×** | 1.14×, 1.08× | **1.30×** (4.21 → 3.23 µs) |
+| **normal** | 8.5 GB | 53.39 MB | 52.79 | 56.26 | 0.94× | 0.88×, 1.01× | **1.52×** (4.52 → 2.96 µs) |
+
+- **Storage-regime validation (Amdahl's Law at 64M):** Across all four datasets and both alternating orders, learned indexing cuts **SSTable search (`Timer 6`) by `1.30×–1.75×`** (`linear 1.75×`, `normal 1.52×`, `segmented1p 1.37×`, `segmented10p 1.30×`). Because the standard GitHub Actions runner provides `7.93 GiB` RAM (`~5.75 GiB` page cache for an `8.4–8.5 GB` DB), `vlog.txt` random NVMe reads account for `24–50 µs` (`80–90%` of end-to-end latency), cleanly bridging the three regimes: **physical-DRAM** (`16M` & `32M`, `3.7–6.4 µs`, `1.26–1.46×`), **partial-RAM cloud NVMe** (`64M`, `27–56 µs`, `1.05–1.11×` on linear/segmented with `1.30–1.75×` `Timer 6`), and **disk-bound WSL2 VHDX** (`64M`, `605 µs`, `1.003×`).
