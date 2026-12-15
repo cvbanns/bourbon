@@ -12,7 +12,7 @@ internal static class LookupBenchmark
     private const int Repeats = 5;
     private const int Error = 8;
 
-    internal static void Run(string output)
+    internal static void Run(string output, int format = Sstable.CurrentFormat)
     {
         DirectoryInfo scratch = Directory.CreateTempSubdirectory("bourbon-benchmark-");
         try
@@ -20,7 +20,7 @@ internal static class LookupBenchmark
             using var csv = new StreamWriter(output) { AutoFlush = true };
             csv.WriteLine("dataset,workload,repeat,order,path,instrumented,operations,total_ns,p50_ns,p99_ns,model_open_ns,baseline_open_ns,estimated_build_ns_per_record,fixed_bytes,compressed_bytes");
             foreach (string dataset in new[] { "linear", "segmented" })
-                RunDataset(scratch.FullName, dataset, csv);
+                RunDataset(scratch.FullName, dataset, csv, format);
             Console.WriteLine($"Ran on {RuntimeInformation.FrameworkDescription}, {RuntimeInformation.ProcessArchitecture}.");
             Console.WriteLine($"Wrote {output}");
         }
@@ -32,7 +32,7 @@ internal static class LookupBenchmark
         }
     }
 
-    private static void RunDataset(string directory, string dataset, TextWriter csv)
+    private static void RunDataset(string directory, string dataset, TextWriter csv, int format)
     {
         var records = new Record[RecordCount];
         ulong key = 0;
@@ -43,7 +43,7 @@ internal static class LookupBenchmark
         }
 
         string path = Path.Combine(directory, dataset + ".sst");
-        Sstable.Write(path, records, RecordsPerBlock);
+        Sstable.Write(path, records, RecordsPerBlock, format: format);
         long baselineOpen = TimeOpen(path, null);
         _ = TimeOpen(path, Error);
 

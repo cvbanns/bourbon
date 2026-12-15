@@ -2,7 +2,15 @@ namespace Bourbon;
 
 internal sealed class Model(List<Model.Segment> segments, int count, int error)
 {
+    // Bourbon's reference error bound, in records (OSDI '20, section 5).
+    internal const int DefaultError = 8;
+
     internal readonly record struct Segment(ulong First, int Ordinal, double Slope);
+
+    internal int SegmentCount => segments.Count;
+
+    // Serialized size of the segment parameters: first key, ordinal and slope.
+    internal long MetadataBytes => segments.Count * (long)(sizeof(ulong) + sizeof(int) + sizeof(double));
 
     internal static Model? Train(ReadOnlySpan<ulong> keys, int error, CancellationToken cancellation = default)
     {
@@ -15,10 +23,14 @@ internal sealed class Model(List<Model.Segment> segments, int count, int error)
         double low = 0;
         double high = double.PositiveInfinity;
 
-        void Finish(ulong first)
+        // A singleton segment never narrows its interval and gets slope zero.
+        bool Finish(ulong first)
         {
             double slope = double.IsFinite(high) ? low + (high - low) / 2 : 0;
+            if (!double.IsFinite(slope))
+                return false;
             segments.Add(new Segment(first, start, slope));
+            return true;
         }
 
         for (int i = 1; i < keys.Length; i++)
@@ -33,7 +45,8 @@ internal sealed class Model(List<Model.Segment> segments, int count, int error)
             double nextHigh = Math.Min(high, (dy + error) / dx);
             if (nextLow > nextHigh)
             {
-                Finish(keys[start]);
+                if (!Finish(keys[start]))
+                    return null;
                 start = i;
                 low = 0;
                 high = double.PositiveInfinity;
@@ -45,7 +58,10 @@ internal sealed class Model(List<Model.Segment> segments, int count, int error)
             }
         }
 
-        Finish(keys[start]);
+        if (!Finish(keys[start]))
+            return null;
+
+        // Publish only if every training key lies inside the window the reader will search.
         var model = new Model(segments, keys.Length, error);
         for (int i = 0; i < keys.Length; i++)
         {

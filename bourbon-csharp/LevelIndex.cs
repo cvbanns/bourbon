@@ -38,7 +38,7 @@ internal sealed class LevelIndex
         foreach (Entry entry in entries)
             foreach (Record record in entry.Table.ReadRecords())
                 keys[ordinal++] = record.Key;
-        Model? model = Model.Train(keys, 8);
+        Model? model = Model.Train(keys, Model.DefaultError);
         return model is null ? null : new LevelIndex(entries, model);
     }
 

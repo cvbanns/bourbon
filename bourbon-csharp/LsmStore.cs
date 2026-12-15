@@ -53,7 +53,7 @@ internal sealed class LsmStore : IDisposable
                 {
                     if (!Guid.TryParseExact(id, "N", out _))
                         throw new InvalidDataException("Invalid manifest table identifier.");
-                    tables.Add(Sstable.Open(TablePath(id), mode == LearningMode.Offline ? 8 : null, cacheBlocks: cacheBlocks));
+                    tables.Add(Sstable.Open(TablePath(id), mode == LearningMode.Offline ? Model.DefaultError : null, cacheBlocks: cacheBlocks));
                 }
 
                 Replay();
@@ -87,6 +87,8 @@ internal sealed class LsmStore : IDisposable
     internal long BlockReads => tables.Sum(table => table.BlockReads);
     internal int LearnedTableCount => tables.Count(table => table.Learned);
     internal (int Published, int Dropped, int Discarded, int Failed) LearningMetrics => scheduler.Metrics;
+    internal int LearningValidationFailures => scheduler.ValidationFailures;
+    internal (int Evicted, long Deferrals) LearningQueue => scheduler.Queueing;
     internal TableStats TableStatistics(int index) => tables[index].Statistics;
     internal (long TrainingNs, int Rejected, long AdmittedRecords) LearningWork => scheduler.Work;
     internal (long Modeled, long Baseline) LookupCounts { get; private set; }
@@ -253,7 +255,7 @@ internal sealed class LsmStore : IDisposable
 
     private Publication Publish(string id, Record[] records, string[] nextTables, Action<CommitStage>? publicationProbe)
     {
-        Sstable.Write(TablePath(id), records, 64, flushToDisk: true);
+        Sstable.Write(TablePath(id), records, Sstable.DefaultRecordsPerBlock, flushToDisk: true);
         var pending = new Publication(Sstable.Open(TablePath(id), cacheBlocks: cacheBlocks));
         string temp = Path.Combine(directory, id + ".manifest");
         try
@@ -402,11 +404,3 @@ internal sealed class LsmStore : IDisposable
         public void Dispose() => owned?.Dispose();
     }
 }
-
-
-
-
-
-
-
-

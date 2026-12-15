@@ -81,5 +81,3 @@ internal sealed class Table
         return new Lookup(LookupKind.Missing);
     }
 }
-
-

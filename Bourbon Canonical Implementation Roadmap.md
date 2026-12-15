@@ -85,3 +85,23 @@ Two alternate projects fit the same test harness. A model over **block boundarie
 5. Expand range, level and storage coverage after their respective implementation gates.
 
 The first three milestones define the initial implementation deliverable. Re-estimate the broader schedule after the artifact smoke test and the first controlled experiment.
+
+## Implementation status
+
+There are two codebases. `bourbon/` is the C++17 build this plan specifies. It covers model training and validation, conservative point lookup, CBA scoring, and the on-disk SSTable and value log with per-table counters. `bourbon-csharp/` is a .NET 8 prototype on Windows that runs most of the plan end to end. It departs from §2 on language and platform and uses a single table tier. Both builds write byte-identical SSTable and value-log files, and both store a Bloom filter per block that the learned and conventional paths consult before loading any block. The C# results are evidence for the design. They do not complete the C++ gates.
+
+| Plan area | C++ (`bourbon/`) | C# (`bourbon-csharp/`) |
+| --- | --- | --- |
+| P0 artifact check (U00) | Blocked: the lab origin and mirror were unreachable | Not attempted |
+| P1–P2 storage and instrumentation (U01–U04) | U02–U04 done: value log, SSTable (formats 1–3) and lookup counters, byte-identical to C#. U01 (engine, WAL) pending | CS04, CS05a–c. Process-kill recovery passes. Power loss is unverified |
+| P3 PLR and validation (U05) | Done in memory | CS01 |
+| P3 point lookup (U06) | Done in memory and on disk, with fence routing and filter rejection | CS02, CS04, including fallback and filter counters |
+| P3 publication and retirement (U07) | Pending | CS06 |
+| Verified chunk reads (U08) | Pending | CS07b |
+| P6 CBA (U09, U11) | Scoring only | CS03, CS06, CS07c |
+| P7 configurations A–D (U10) | Pending | CS07b–c on synthetic traces |
+| Learned Seek and range (U12) | Pending | CS09, CS11 (C# Workload E driver) |
+| Level models and storage (U13) | Pending | CS10, warm cache only |
+| §6 adaptive admission (U14) | Pending | CS08a–c |
+
+The C# CBA follows §4 as follows. History is a sliding window over the last 64 retired files that outlived the eligibility wait. Positive and negative lookups are estimated separately: each kind's predicted count is the window's mean per file scaled by file size, and a kind contributes to the estimate only when both its baseline and modeled costs have at least one observation. A kind with no predicted lookups contributes nothing. When no kind can be estimated, the bootstrap policy trains the file. File size is records × 32 bytes. Point lookups use δ = 8 (`Model.DefaultError`) and 64-record blocks. The C++ `admit()` applies the same rules.

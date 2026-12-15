@@ -25,6 +25,15 @@ class Model {
     Model(size_t count, size_t error) : count_(count), error_(error) {}
 
 public:
+    // Bourbon's reference error bound, in records (OSDI '20, section 5).
+    static constexpr size_t default_error = 8;
+
+    size_t segment_count() const { return segments_.size(); }
+
+    // Serialized size of the segment parameters. Matches the C# Model: 8-byte first key,
+    // 4-byte ordinal and 8-byte slope per segment.
+    size_t metadata_bytes() const { return segments_.size() * (8 + 4 + 8); }
+
     static std::optional<Model> train(const std::vector<uint64_t>& keys, size_t error) {
         if (keys.empty()) return std::nullopt;
         Model model(keys.size(), error);
@@ -32,9 +41,12 @@ public:
         size_t start = 0;
         long double low = 0;
         long double high = infinity;
+        // A singleton segment never narrows its interval and gets slope zero.
         const auto finish = [&] {
-            const auto slope = std::isfinite(high) ? low + (high - low) / 2 : 0;
+            const long double slope = std::isfinite(high) ? low + (high - low) / 2 : 0;
+            if (!std::isfinite(slope)) return false;
             model.segments_.push_back({keys[start], start, slope});
+            return true;
         };
 
         for (size_t i = 1; i < keys.size(); ++i) {
@@ -44,7 +56,7 @@ public:
             const auto next_low = std::max(low, (dy - error) / dx);
             const auto next_high = std::min(high, (dy + error) / dx);
             if (next_low > next_high) {
-                finish();
+                if (!finish()) return std::nullopt;
                 start = i;
                 low = 0;
                 high = infinity;
@@ -53,8 +65,9 @@ public:
                 high = next_high;
             }
         }
-        finish();
+        if (!finish()) return std::nullopt;
 
+        // Publish only if every training key lies inside the window the reader will search.
         for (size_t i = 0; i < keys.size(); ++i) {
             const auto [begin, end] = model.window(keys[i]);
             if (i < begin || i >= end) return std::nullopt;

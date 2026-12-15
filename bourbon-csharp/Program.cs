@@ -21,6 +21,13 @@ if (args is ["--benchmark", var resultPath])
     return;
 }
 
+// Same benchmark on a format-2 image (no Bloom filters), as the matched filter control.
+if (args is ["--benchmark-format2", var unfilteredPath])
+{
+    LookupBenchmark.Run(unfilteredPath, format: 2);
+    return;
+}
+
 if (args is ["--mixed", var mixedPath])
 {
     MixedBenchmark.Run(mixedPath);
@@ -87,7 +94,34 @@ if (args is ["--completion-benchmark", var outputDirectory])
     return;
 }
 
+if (args is ["--write-fixture", var fixtureDirectory])
+{
+    CrossLanguageFixture.Write(fixtureDirectory);
+    return;
+}
+
+if (args.Length > 0)
+{
+    Console.Error.WriteLine("""
+        Unrecognized arguments. Run with no arguments for the correctness checks, or use:
+          --benchmark <out.csv>
+          --benchmark-format2 <out.csv>   (same benchmark on a filter-less format-2 image)
+          --mixed <out.csv>
+          --adaptive <out.csv>
+          --adaptive-twitter <cluster052.csv> <out.csv>
+          --adaptive-cloud <cloudPhysicsIO.csv> <offset> <out.csv> [operations]
+          --adaptive-browse <cache_trace.csv> <out.csv>
+          --range-benchmark <out.csv>
+          --range-cloud <cloudPhysicsIO.csv> <out.csv> [offset rows]
+          --completion-benchmark <output-directory>
+          --write-fixture <directory>   (files for the C++ storage_test cross-check)
+        """);
+    Environment.ExitCode = 2;
+    return;
+}
+
 CheckLookup();
+CheckModel();
 CheckAdmission();
 SstableChecks.Run();
 CheckpointChecks.Run();
@@ -150,33 +184,46 @@ static void CheckLookup()
     }
 }
 
+static void CheckModel()
+{
+    Model? singleton = Model.Train([ulong.MaxValue], 0);
+    Check(singleton is { SegmentCount: 1, MetadataBytes: 20 }, "Singleton segment and metadata size.");
+
+    var linear = new ulong[1000];
+    for (int i = 0; i < linear.Length; i++)
+        linear[i] = 1000 + 7UL * (ulong)i;
+    Check(Model.Train(linear, 0)?.SegmentCount == 1, "Evenly spaced keys fit one segment.");
+
+    ulong[] steps = [0, 1, 2, 3, 1_000_000, 1_000_001, 1_000_002, 1_000_003];
+    Model? stepped = Model.Train(steps, 0);
+    Check(stepped is not null && stepped.SegmentCount > 1, "A step in the key distribution splits segments.");
+    Check(Model.Train([5, 5], Model.DefaultError) is null, "Repeated keys are rejected.");
+}
+
 static void CheckAdmission()
 {
     var wait = TimeSpan.FromMilliseconds(50);
-    var stats = new LevelHistory(new LookupCost(40, 10), 10, 20, 100);
-    var baseline = new LookupCost(50, 15);
-    Check(!Admission.Evaluate(TimeSpan.FromMilliseconds(49), wait, null, stats, 200, 100).Train,
+    var stats = new LevelHistory(40, 10, 10, 20, 100);
+    Check(!Admission.Evaluate(TimeSpan.FromMilliseconds(49), wait, null, null, stats, 200, 100).Train,
         "A file below the eligibility age must wait.");
-    Check(Admission.Evaluate(wait, wait, null, stats, 200, 100) == new Decision(true, null),
+    Check(Admission.Evaluate(wait, wait, null, null, stats, 200, 100) == new Decision(true, null),
         "Bootstrap trains at the wait threshold.");
-    Check(Admission.Evaluate(wait, wait, baseline, stats, 200, 300) == new Decision(true, 100),
+    Check(Admission.Evaluate(wait, wait, 50, 15, null, 200, 100) == new Decision(true, null),
+        "Bootstrap trains before any file has retired.");
+    Check(Admission.Evaluate(wait, wait, 50, 15, stats, 200, 300) == new Decision(true, 100),
         "Observed benefit scales with file size.");
-    Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 400).Train, "Break-even decision.");
-    Check(!Admission.Evaluate(wait, wait, baseline, stats, 200, 401).Train, "Negative decision.");
+    Check(!Admission.Evaluate(wait, wait, 50, 15, stats, 200, 400).Train, "Break-even decision.");
+    Check(!Admission.Evaluate(wait, wait, 50, 15, stats, 200, 401).Train, "Negative decision.");
+
+    // Hit-only history: no predicted misses, so the missing negative cost does not force bootstrap.
+    var hitsOnly = new LevelHistory(40, null, 10, 0, 100);
+    Check(Admission.Evaluate(wait, wait, 50, null, hitsOnly, 200, 300) == new Decision(false, -100),
+        "Hit-only workload is scored rather than bootstrapped.");
+    Check(Admission.Evaluate(wait, wait, 50, null, hitsOnly, 200, 100) == new Decision(true, 100),
+        "Hit-only benefit above cost trains.");
+    // Predicted misses whose cost is unknown are left out of the estimate.
+    Check(Admission.Evaluate(wait, wait, 50, null, stats, 200, 300) == new Decision(false, -100),
+        "Unobserved category contributes nothing.");
+    Check(Admission.Evaluate(wait, wait, null, null, hitsOnly, 200, 300) == new Decision(true, null),
+        "No estimable category falls back to bootstrap.");
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

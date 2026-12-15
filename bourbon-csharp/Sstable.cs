@@ -7,12 +7,17 @@ namespace Bourbon;
 
 internal sealed class Sstable : IDisposable
 {
+    internal const int RecordSize = 32;
+    internal const int DefaultRecordsPerBlock = 64;
     private const int HeaderSize = 24;
-    private const int RecordSize = 32;
     private const int DigestSize = 32;
     private const int MaxRecordsPerBlock = 4096;
     private const int RecordsPerChunk = 8;
-    private static ReadOnlySpan<byte> Magic => "BOURBON2"u8;
+    // Format 3: fences, chunk digests and per-block Bloom filters. Format 2: fences and chunk
+    // digests. Format 1: blocks only. All three remain readable; new files use format 3.
+    internal const int CurrentFormat = 3;
+    private static ReadOnlySpan<byte> Magic => "BOURBON3"u8;
+    private static ReadOnlySpan<byte> IndexedMagic => "BOURBON2"u8;
     private static ReadOnlySpan<byte> LegacyMagic => "BOURBON1"u8;
 
     private readonly SafeFileHandle handle;
@@ -23,6 +28,7 @@ internal sealed class Sstable : IDisposable
     private long blockReads;
     internal long BlockReads => Interlocked.Read(ref blockReads);
     private readonly byte[]? chunkDigests;
+    private readonly byte[]? filters;
     private int ChunksPerBlock => ChunkCount(recordsPerBlock);
     private static int ChunkCount(int records) => (records + RecordsPerChunk - 1) / RecordsPerChunk;
     private static int BlockCount(int records, int blockSize) =>
@@ -59,8 +65,10 @@ internal sealed class Sstable : IDisposable
         }
     }
 
-    private Sstable(SafeFileHandle handle, int count, int recordsPerBlock, ulong[]? fences, byte[]? chunkDigests, int cacheBlocks)
+    private Sstable(SafeFileHandle handle, int count, int recordsPerBlock, ulong[]? fences, byte[]? chunkDigests,
+        byte[]? filters, int cacheBlocks)
     {
+        this.filters = filters;
         this.handle = handle;
         this.count = count;
         this.recordsPerBlock = recordsPerBlock;
@@ -72,8 +80,11 @@ internal sealed class Sstable : IDisposable
     internal int Count => count;
     internal bool Learned => TrainedModel is not null;
 
-    internal static void Write(string path, ReadOnlySpan<Record> records, int recordsPerBlock, bool flushToDisk = false)
+    internal static void Write(string path, ReadOnlySpan<Record> records, int recordsPerBlock, bool flushToDisk = false,
+        int format = CurrentFormat)
     {
+        if (format is not (2 or CurrentFormat))
+            throw new ArgumentOutOfRangeException(nameof(format), "Only formats 2 and 3 can be written.");
         ArgumentOutOfRangeException.ThrowIfLessThan(recordsPerBlock, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(recordsPerBlock, MaxRecordsPerBlock);
         for (int i = 1; i < records.Length; i++)
@@ -85,15 +96,17 @@ internal sealed class Sstable : IDisposable
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         Span<byte> header = stackalloc byte[HeaderSize];
         header.Clear();
-        Magic.CopyTo(header);
+        (format == CurrentFormat ? Magic : IndexedMagic).CopyTo(header);
         BinaryPrimitives.WriteInt32LittleEndian(header[8..], records.Length);
         BinaryPrimitives.WriteInt32LittleEndian(header[12..], recordsPerBlock);
         stream.Write(header);
 
         var buffer = new byte[recordsPerBlock * RecordSize + DigestSize];
         int blocks = BlockCount(records.Length, recordsPerBlock);
-        var index = new byte[IndexBytes(records.Length, recordsPerBlock)];
+        bool filtered = format == CurrentFormat;
+        var index = new byte[IndexBytes(records.Length, recordsPerBlock, filtered)];
         int digestOffset = blocks * sizeof(ulong);
+        int filterOffset = IndexBytes(records.Length, recordsPerBlock, filtered: false);
         int block = 0;
         int ordinal = 0;
         while (ordinal < records.Length)
@@ -112,6 +125,13 @@ internal sealed class Sstable : IDisposable
                 int size = Math.Min(RecordsPerChunk, length - first) * RecordSize;
                 SHA256.HashData(payload.Slice(first * RecordSize, size), index.AsSpan(digestOffset, DigestSize));
                 digestOffset += DigestSize;
+            }
+            if (filtered)
+            {
+                Span<byte> filter = index.AsSpan(filterOffset, BlockFilter.Bytes(length));
+                for (int i = 0; i < length; i++)
+                    BlockFilter.Add(filter, records[ordinal + i].Key);
+                filterOffset += filter.Length;
             }
             block++;
             ordinal += length;
@@ -136,10 +156,12 @@ internal sealed class Sstable : IDisposable
         {
             Span<byte> header = stackalloc byte[HeaderSize];
             ReadExactly(handle, header, 0);
-            bool indexed = header[..8].SequenceEqual(Magic);
-            if ((!indexed && !header[..8].SequenceEqual(LegacyMagic)) ||
-                BinaryPrimitives.ReadUInt64LittleEndian(header[16..]) != 0)
+            int format = header[..8].SequenceEqual(Magic) ? 3
+                : header[..8].SequenceEqual(IndexedMagic) ? 2
+                : header[..8].SequenceEqual(LegacyMagic) ? 1 : 0;
+            if (format == 0 || BinaryPrimitives.ReadUInt64LittleEndian(header[16..]) != 0)
                 throw new InvalidDataException("Unsupported SSTable header.");
+            bool indexed = format >= 2;
 
             int count = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
             int recordsPerBlock = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
@@ -148,13 +170,14 @@ internal sealed class Sstable : IDisposable
 
             int blockCount = BlockCount(count, recordsPerBlock);
             long dataEnd = HeaderSize + (long)count * RecordSize + (long)blockCount * DigestSize;
-            int indexBytes = indexed ? IndexBytes(count, recordsPerBlock) : 0;
+            int indexBytes = indexed ? IndexBytes(count, recordsPerBlock, filtered: format == 3) : 0;
             long expectedLength = dataEnd + (indexed ? indexBytes + (long)DigestSize : 0);
             if (RandomAccess.GetLength(handle) != expectedLength)
                 throw new InvalidDataException("SSTable length does not match its header.");
 
             ulong[]? fences = null;
             byte[]? digests = null;
+            byte[]? filters = null;
             if (indexed)
             {
                 var index = new byte[indexBytes];
@@ -173,10 +196,13 @@ internal sealed class Sstable : IDisposable
                     if (i > 0 && fences[i] < fences[i - 1])
                         throw new InvalidDataException("Unsorted SSTable fences.");
                 }
-                digests = index[(blockCount * sizeof(ulong))..];
+                int digestsEnd = IndexBytes(count, recordsPerBlock, filtered: false);
+                digests = index[(blockCount * sizeof(ulong))..digestsEnd];
+                if (format == 3)
+                    filters = index[digestsEnd..];
             }
 
-            var table = new Sstable(handle, count, recordsPerBlock, fences, digests, cacheBlocks);
+            var table = new Sstable(handle, count, recordsPerBlock, fences, digests, filters, cacheBlocks);
             if (modelError is null)
                 return table;
 
@@ -263,10 +289,10 @@ internal sealed class Sstable : IDisposable
         Model? selected = useModel ? TrainedModel : null;
         modeled = selected is not null;
         if (!collectStatistics)
-            return Find(key, snapshot, selected, readChunks);
+            return Find(key, snapshot, selected, readChunks, out _, out _);
 
         long started = Stopwatch.GetTimestamp();
-        Lookup result = Find(key, snapshot, selected, readChunks);
+        Lookup result = Find(key, snapshot, selected, readChunks, out bool fellBack, out bool filtered);
         double elapsed = Stopwatch.GetElapsedTime(started).TotalNanoseconds;
         lock (statsGate)
         {
@@ -288,12 +314,23 @@ internal sealed class Sstable : IDisposable
                 (true, false) => stats with { ModelNegative = stats.ModelNegative + 1,
                     ModelNegativeNs = stats.ModelNegativeNs + elapsed }
             };
+            if (fellBack)
+                stats = stats with { ModelFallbacks = stats.ModelFallbacks + 1,
+                    ModelFallbackNs = stats.ModelFallbackNs + elapsed };
+            if (filtered)
+                stats = stats with { FilterRejections = stats.FilterRejections + 1 };
         }
         return result;
     }
 
-    private Lookup Find(ulong key, ulong snapshot, Model? selected, bool readChunks)
+    // A model window without an exact match is inconclusive, so it falls back to fence routing.
+    private Lookup Find(ulong key, ulong snapshot, Model? selected, bool readChunks, out bool fellBack,
+        out bool filtered)
     {
+        fellBack = false;
+        filtered = FilterExcludes(key);
+        if (filtered)
+            return new Lookup(LookupKind.Missing);
         BlockReader? reader = null;
         if (selected is not null)
         {
@@ -310,6 +347,7 @@ internal sealed class Sstable : IDisposable
             Lookup result = Table.Search(read, key, snapshot, begin, end);
             if (result.Kind != LookupKind.Missing)
                 return result;
+            fellBack = true;
         }
 
         reader ??= new BlockReader(this);
@@ -329,6 +367,30 @@ internal sealed class Sstable : IDisposable
         }
 
         return new Lookup(LookupKind.Missing);
+    }
+
+    // Exact fence routing finds every block that could hold the key: the first block whose
+    // fence is at or above it, plus following blocks while a version run continues. The lookup is
+    // a definitive miss only if each of those blocks' filters rejects the key. Both the model and
+    // the conventional path use this check.
+    private bool FilterExcludes(ulong key)
+    {
+        if (filters is null || fences is null)
+            return false;
+        for (int block = FindFence(key, fences); block < fences.Length; block++)
+        {
+            if (BlockFilter.MayContain(FilterFor(block), key))
+                return false;
+            if (fences[block] > key)
+                break;
+        }
+        return true;
+    }
+
+    private ReadOnlySpan<byte> FilterFor(int block)
+    {
+        int length = Math.Min(recordsPerBlock, count - block * recordsPerBlock);
+        return filters!.AsSpan(block * BlockFilter.Bytes(recordsPerBlock), BlockFilter.Bytes(length));
     }
 
     private static int FindFence(ulong key, ulong[] fences)
@@ -356,12 +418,14 @@ internal sealed class Sstable : IDisposable
     private static bool InOrder(Record a, Record b) =>
         a.Key < b.Key || (a.Key == b.Key && a.Sequence > b.Sequence);
 
-    private static int IndexBytes(int count, int blockSize)
+    private static int IndexBytes(int count, int blockSize, bool filtered)
     {
         int full = count / blockSize;
         int tail = count % blockSize;
         long chunks = (long)full * ChunkCount(blockSize) + ChunkCount(tail);
         long size = (long)BlockCount(count, blockSize) * sizeof(ulong) + chunks * DigestSize;
+        if (filtered)
+            size += (long)full * BlockFilter.Bytes(blockSize) + (tail > 0 ? BlockFilter.Bytes(tail) : 0);
         if (size > Array.MaxLength)
             throw new InvalidDataException("SSTable index exceeds the supported size.");
         return (int)size;

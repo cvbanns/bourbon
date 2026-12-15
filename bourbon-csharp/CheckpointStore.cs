@@ -32,7 +32,7 @@ internal sealed class CheckpointStore : IDisposable
                 string name = File.ReadAllText(current);
                 if (!Guid.TryParseExact(name, "N", out _))
                     throw new InvalidDataException("Invalid CURRENT checkpoint identifier.");
-                table = Sstable.Open(TablePath(name), 8);
+                table = Sstable.Open(TablePath(name), Model.DefaultError);
                 var reader = table.ReadRecords();
                 foreach (Record record in reader)
                     sequence = Math.Max(sequence, record.Sequence);
@@ -87,10 +87,10 @@ internal sealed class CheckpointStore : IDisposable
 
         string id = Guid.NewGuid().ToString("N");
         string file = TablePath(id);
-        Sstable.Write(file, records.ToArray(), 64, flushToDisk: true);
+        Sstable.Write(file, records.ToArray(), Sstable.DefaultRecordsPerBlock, flushToDisk: true);
 
         string pending = Path.Combine(directory, id + ".pending");
-        Sstable? next = Sstable.Open(file, 8);
+        Sstable? next = Sstable.Open(file, Model.DefaultError);
         try
         {
             using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
