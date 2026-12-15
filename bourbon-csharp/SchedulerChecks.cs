@@ -38,10 +38,12 @@ internal static class SchedulerChecks
                     "Bootstrapping publishes a model for a live table");
                 Require(store.Get(1, 2, true).Value is [10], "Learned lookup reads original value");
                 Require(store.Get(2, 2, false).Value is [20], "Explicit baseline is available");
-                Require(store.Get(9, 2, true).Kind == LookupKind.Missing, "Learned miss falls back");
+                Require(store.Get(9, 2, true).Kind == LookupKind.Missing, "Learned miss");
                 TableStats stats = store.TableStatistics(0);
                 Require(stats.ModelPositive == 1 && stats.ModelNegative == 1 && stats.BaselinePositive == 1,
                     "Published model lookups tracked independently");
+                Require(stats.FilterRejections == 1 && stats.ModelFallbacks == 0,
+                    "A key past the last fence is rejected without a fallback");
             }
 
             using (var budget = new LsmStore(directory.FullName, LearningMode.Always, TimeSpan.Zero,
@@ -52,9 +54,50 @@ internal static class SchedulerChecks
                 Require(budget.LearningWork.AdmittedRecords == 0, "Rejected table consumes no budget");
             }
 
+            using (var repeated = new LsmStore(directory.FullName, LearningMode.Always, TimeSpan.Zero))
+            {
+                repeated.Commit([new(3, [30])]);
+                repeated.Commit([new(3, [31])]);
+                repeated.Flush();
+                Require(SpinWait.SpinUntil(() => repeated.LearningValidationFailures == 1, TimeSpan.FromSeconds(5)),
+                    "A table with repeated user keys fails model validation");
+                Require(repeated.LearningMetrics.Discarded == 0, "Validation failure is not a discard");
+                Require(repeated.Get(3, repeated.Snapshot).Value is [31], "Repeated keys stay on the conventional path");
+            }
+
             using var disabled = new LsmStore(directory.FullName, LearningMode.Disabled, TimeSpan.Zero);
             Require(disabled.LearnedTableCount == 0 && disabled.LearningMetrics.Published == 0,
                 "Disabled mode stays on conventional lookup");
+        }
+        finally
+        {
+            foreach (FileInfo file in directory.EnumerateFiles())
+                file.Delete();
+            directory.Delete();
+        }
+
+        RunEviction();
+    }
+
+    // A deferred adaptive candidate must not keep a newer table with demand out of the queue.
+    private static void RunEviction()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("bourbon-model-evict-");
+        try
+        {
+            using var store = new LsmStore(directory.FullName, LearningMode.RecentRate, TimeSpan.Zero, queueCapacity: 1);
+            store.Commit([new(1, [10])]);
+            store.Flush();
+            Require(SpinWait.SpinUntil(() => store.LearningQueue.Deferrals > 0, TimeSpan.FromSeconds(5)),
+                "A table without demand is deferred");
+
+            store.Commit([new(2, [20])]);
+            store.Flush();
+            Require(store.LearningQueue.Evicted == 1 && store.LearningMetrics.Dropped == 1,
+                "A full queue evicts the deferred candidate");
+            Require(store.Get(2, store.Snapshot).Value is [20], "Demand on the new table");
+            Require(SpinWait.SpinUntil(() => store.LearnedTableCount == 1, TimeSpan.FromSeconds(5)),
+                "The new table is learned after eviction");
         }
         finally
         {

@@ -6,9 +6,12 @@ using Microsoft.Win32.SafeHandles;
 namespace Bourbon;
 
 // Conventional compressed-block comparison format for immutable benchmark images.
+// Format BOURCMP2 stores a Bloom filter per block (same filter as Sstable format 3), so the
+// layout comparison holds the filter policy constant.
 internal sealed class CompressedTable : IDisposable
 {
-    private readonly record struct Block(ulong Fence, long Offset, int Length, int Count);
+    private readonly record struct Block(ulong Fence, long Offset, int Length, int Count, byte[] Filter);
+    private static ReadOnlySpan<byte> Magic => "BOURCMP2"u8;
     private const int HeaderSize = 16;
     private const int RecordSize = 32;
     private const int BlockHeaderSize = 16;
@@ -30,7 +33,7 @@ internal sealed class CompressedTable : IDisposable
         int count = (int)((records.Length + (long)blockSize - 1) / blockSize);
         Span<byte> header = stackalloc byte[HeaderSize];
         header.Clear();
-        "BOURCMP1"u8.CopyTo(header);
+        Magic.CopyTo(header);
         BinaryPrimitives.WriteInt32LittleEndian(header[8..], count);
         BinaryPrimitives.WriteInt32LittleEndian(header[12..], blockSize);
         stream.Write(header);
@@ -54,8 +57,13 @@ internal sealed class CompressedTable : IDisposable
             BinaryPrimitives.WriteInt32LittleEndian(metadata[8..], length);
             BinaryPrimitives.WriteInt32LittleEndian(metadata[12..], entries.Length);
             SHA256.HashData(bytes, digest);
+            var filter = new byte[BlockFilter.Bytes(entries.Length)];
+            foreach (Record record in entries)
+                BlockFilter.Add(filter, record.Key);
             stream.Write(metadata);
             indexHash.AppendData(metadata);
+            stream.Write(filter);
+            indexHash.AppendData(filter);
             stream.Write(digest);
             stream.Write(compressed.AsSpan(0, length));
         }
@@ -72,7 +80,7 @@ internal sealed class CompressedTable : IDisposable
             Sstable.ReadExactly(handle, header, 0);
             int count = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
             int blockSize = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
-            if (!header[..8].SequenceEqual("BOURCMP1"u8) || count < 0 ||
+            if (!header[..8].SequenceEqual(Magic) || count < 0 ||
                 blockSize is < 1 or > 4096 || fileLength < HeaderSize + DigestSize ||
                 count > (fileLength - HeaderSize - DigestSize) / (BlockHeaderSize + DigestSize))
                 throw new InvalidDataException("Invalid compressed table header.");
@@ -93,9 +101,14 @@ internal sealed class CompressedTable : IDisposable
                 offset += BlockHeaderSize;
                 if (entries < 1 || entries > blockSize || (i + 1 < count && entries != blockSize) ||
                     length < 1 || length > BrotliEncoder.GetMaxCompressedLength(entries * RecordSize) ||
-                    length + DigestSize > dataEnd - offset || (i > 0 && fence < blocks[i - 1].Fence))
+                    BlockFilter.Bytes(entries) + length + DigestSize > dataEnd - offset ||
+                    (i > 0 && fence < blocks[i - 1].Fence))
                     throw new InvalidDataException("Invalid compressed block metadata.");
-                blocks[i] = new Block(fence, offset, length, entries);
+                var filter = new byte[BlockFilter.Bytes(entries)];
+                Sstable.ReadExactly(handle, filter, offset);
+                indexHash.AppendData(filter);
+                offset += filter.Length;
+                blocks[i] = new Block(fence, offset, length, entries, filter);
                 offset += DigestSize + length;
             }
             if (offset != dataEnd)
@@ -129,6 +142,12 @@ internal sealed class CompressedTable : IDisposable
         for (int i = lo; i < blocks.Length; i++)
         {
             Block block = blocks[i];
+            if (!BlockFilter.MayContain(block.Filter, key))
+            {
+                if (block.Fence > key)
+                    break;
+                continue;
+            }
             var frame = new byte[block.Length + DigestSize];
             var payload = new byte[block.Count * RecordSize];
             Sstable.ReadExactly(handle, frame, block.Offset);
@@ -148,5 +167,3 @@ internal sealed class CompressedTable : IDisposable
 
     public void Dispose() => handle.Dispose();
 }
-
-

@@ -6,7 +6,20 @@ internal enum LearningMode { Disabled, Offline, Always, CostBenefit, RecentRate,
 
 internal sealed class ModelScheduler : IDisposable
 {
-    private sealed record Candidate(string Path, Sstable Table, long Created);
+    private sealed class Candidate(string path, Sstable table, long created)
+    {
+        internal string Path => path;
+        internal Sstable Table => table;
+        internal long Created => created;
+        // Set when an adaptive policy defers the candidate; used to pick an eviction victim.
+        internal double? DeferredNet { get; set; }
+    }
+
+    // A retired file that outlived the eligibility wait, kept in a sliding window.
+    private readonly record struct RetiredFile(TimeSpan Lifetime, double Bytes, long Positive, long Negative,
+        double ModelPositiveNs, long ModelPositive, double ModelNegativeNs, long ModelNegative);
+
+    internal const int HistoryWindow = 64;
     private readonly object gate = new();
     private readonly List<Candidate> queue = [];
     private readonly CancellationTokenSource stop = new();
@@ -15,13 +28,10 @@ internal sealed class ModelScheduler : IDisposable
     private readonly TimeSpan wait;
     private readonly int capacity;
     private readonly double trainingNsPerRecord;
-    private long retiredFiles;
-    private double retiredBytes, retiredPositive, retiredNegative;
-    private double modeledPositiveNs, modeledNegativeNs;
-    private long modeledPositiveCount, modeledNegativeCount;
-    private int dropped, published, discarded, failed, rejected;
+    private readonly Queue<RetiredFile> history = new();
+    private int dropped, published, discarded, failed, rejected, invalid, evicted;
+    private long deferrals;
     private long trainingNs;
-    private readonly Queue<TimeSpan> lifetimes = new();
     private readonly long recordBudget;
     private long admittedRecords;
     private bool IsAdaptive => mode is LearningMode.RecentRate or LearningMode.ResidualLifetime or LearningMode.Adaptive;
@@ -47,6 +57,20 @@ internal sealed class ModelScheduler : IDisposable
         get { lock (gate) return (published, dropped, discarded, failed); }
     }
 
+    // Trained tables whose model failed validation (for example, repeated user keys).
+    // They stay on the conventional path and are not counted as discarded.
+    internal int ValidationFailures
+    {
+        get { lock (gate) return invalid; }
+    }
+
+    // Evicted counts deferred candidates replaced by a newer table when the queue was full
+    // (also included in Dropped). Deferrals counts adaptive evaluations that postponed a candidate.
+    internal (int Evicted, long Deferrals) Queueing
+    {
+        get { lock (gate) return (evicted, deferrals); }
+    }
+
     internal (long TrainingNs, int Rejected, long AdmittedRecords) Work
     {
         get { lock (gate) return (trainingNs, rejected, admittedRecords); }
@@ -60,8 +84,20 @@ internal sealed class ModelScheduler : IDisposable
         {
             if (queue.Count == capacity)
             {
+                // Replace the weakest deferred candidate, so tables that never qualify cannot
+                // hold every slot. Without a deferred candidate, the new table is dropped.
+                int victim = -1;
+                for (int i = 0; i < queue.Count; i++)
+                {
+                    if (queue[i].DeferredNet is double net &&
+                        (victim < 0 || net < queue[victim].DeferredNet))
+                        victim = i;
+                }
                 dropped++;
-                return;
+                if (victim < 0)
+                    return;
+                queue.RemoveAt(victim);
+                evicted++;
             }
             queue.Add(new Candidate(path, table, Stopwatch.GetTimestamp()));
             Monitor.Pulse(gate);
@@ -80,19 +116,14 @@ internal sealed class ModelScheduler : IDisposable
                 discarded++;
             }
 
+            // Files that retire before the wait are excluded, as in the paper.
             if (table.Age >= wait)
             {
-                if (lifetimes.Count == 64)
-                    lifetimes.Dequeue();
-                lifetimes.Enqueue(table.Age);
-                retiredFiles++;
-                retiredBytes += table.Count * 32.0;
-                retiredPositive += stats.BaselinePositive + stats.ModelPositive;
-                retiredNegative += stats.BaselineNegative + stats.ModelNegative;
-                modeledPositiveNs += stats.ModelPositiveNs;
-                modeledNegativeNs += stats.ModelNegativeNs;
-                modeledPositiveCount += stats.ModelPositive;
-                modeledNegativeCount += stats.ModelNegative;
+                if (history.Count == HistoryWindow)
+                    history.Dequeue();
+                history.Enqueue(new RetiredFile(table.Age, table.Count * (double)Sstable.RecordSize,
+                    stats.BaselinePositive + stats.ModelPositive, stats.BaselineNegative + stats.ModelNegative,
+                    stats.ModelPositiveNs, stats.ModelPositive, stats.ModelNegativeNs, stats.ModelNegative));
             }
             table.Dispose();
             Monitor.Pulse(gate);
@@ -105,16 +136,9 @@ internal sealed class ModelScheduler : IDisposable
             return new Decision(true, null);
 
         TableStats stats = candidate.Table.Statistics;
-        LookupCost? baseline = stats.BaselinePositive > 0 && stats.BaselineNegative > 0
-            ? new LookupCost(stats.BaselinePositiveNs / stats.BaselinePositive,
-                             stats.BaselineNegativeNs / stats.BaselineNegative)
-            : null;
-        LevelHistory? history = retiredFiles > 0 && modeledPositiveCount > 0 && modeledNegativeCount > 0
-            ? new LevelHistory(new LookupCost(modeledPositiveNs / modeledPositiveCount,
-                                              modeledNegativeNs / modeledNegativeCount),
-                               retiredPositive / retiredFiles, retiredNegative / retiredFiles,
-                               retiredBytes / retiredFiles)
-            : null;
+        double? baselinePositive = Mean(stats.BaselinePositiveNs, stats.BaselinePositive);
+        double? baselineNegative = Mean(stats.BaselineNegativeNs, stats.BaselineNegative);
+        LevelHistory? level = History();
         if (IsAdaptive)
         {
             TimeSpan age = Stopwatch.GetElapsedTime(candidate.Created);
@@ -125,17 +149,41 @@ internal sealed class ModelScheduler : IDisposable
                 ? new RecentLookups(stats.BaselinePositive / ageMs, stats.BaselineNegative / ageMs)
                 : new RecentLookups(recent.Positive / decayMs, recent.Negative / decayMs);
             TimeSpan remaining = mode == LearningMode.RecentRate
-                ? Horizon : AdaptiveAdmission.Remaining(age, lifetimes, Horizon);
+                ? Horizon : AdaptiveAdmission.Remaining(age, history.Select(file => file.Lifetime), Horizon);
+            // Observed per-kind savings when both costs are known; otherwise the initial estimates.
             var savings = new LookupCost(
-                history.HasValue && stats.BaselinePositive > 0
-                    ? stats.BaselinePositiveNs / stats.BaselinePositive - history.Value.Modeled.PositiveNs : 5_000,
-                history.HasValue && stats.BaselineNegative > 0
-                    ? stats.BaselineNegativeNs / stats.BaselineNegative - history.Value.Modeled.NegativeNs : 0);
+                baselinePositive - level?.ModeledPositiveNs ?? 5_000,
+                baselineNegative - level?.ModeledNegativeNs ?? 0);
             return AdaptiveAdmission.Evaluate(rate, savings, remaining, trainingNsPerRecord * candidate.Table.Count);
         }
 
-        return Admission.Evaluate(Stopwatch.GetElapsedTime(candidate.Created), wait, baseline, history,
-            candidate.Table.Count * 32.0, trainingNsPerRecord * candidate.Table.Count);
+        return Admission.Evaluate(Stopwatch.GetElapsedTime(candidate.Created), wait, baselinePositive,
+            baselineNegative, level, candidate.Table.Count * (double)Sstable.RecordSize,
+            trainingNsPerRecord * candidate.Table.Count);
+    }
+
+    private static double? Mean(double totalNs, long count) => count > 0 ? totalNs / count : null;
+
+    // Called under the gate. Null until a file has retired after the wait.
+    private LevelHistory? History()
+    {
+        if (history.Count == 0)
+            return null;
+        double bytes = 0, positive = 0, negative = 0, modelPositiveNs = 0, modelNegativeNs = 0;
+        long modelPositive = 0, modelNegative = 0;
+        foreach (RetiredFile file in history)
+        {
+            bytes += file.Bytes;
+            positive += file.Positive;
+            negative += file.Negative;
+            modelPositiveNs += file.ModelPositiveNs;
+            modelPositive += file.ModelPositive;
+            modelNegativeNs += file.ModelNegativeNs;
+            modelNegative += file.ModelNegative;
+        }
+        int files = history.Count;
+        return new LevelHistory(Mean(modelPositiveNs, modelPositive), Mean(modelNegativeNs, modelNegative),
+            positive / files, negative / files, bytes / files);
     }
 
     private void Run()
@@ -167,6 +215,8 @@ internal sealed class ModelScheduler : IDisposable
                     Decision decision = Score(candidate);
                     if (!decision.Train && IsAdaptive)
                     {
+                        candidate.DeferredNet = decision.NetSavingsNs ?? double.NegativeInfinity;
+                        deferrals++;
                         if (remaining > TimeSpan.FromMilliseconds(10))
                             remaining = TimeSpan.FromMilliseconds(10);
                         continue;
@@ -200,10 +250,12 @@ internal sealed class ModelScheduler : IDisposable
             long started = Stopwatch.GetTimestamp();
             try
             {
-                using Sstable training = Sstable.Open(selected.Path, 8, stop.Token);
+                using Sstable training = Sstable.Open(selected.Path, Model.DefaultError, stop.Token);
                 lock (gate)
                 {
-                    if (stop.IsCancellationRequested || !selected.Table.Install(training.TrainedModel))
+                    if (training.TrainedModel is null)
+                        invalid++;
+                    else if (stop.IsCancellationRequested || !selected.Table.Install(training.TrainedModel))
                         discarded++;
                     else
                         published++;
@@ -238,9 +290,10 @@ internal sealed class ModelScheduler : IDisposable
     }
 }
 
+// Model-path totals include any conventional fallback. ModelFallbacks counts those lookups,
+// and ModelFallbackNs is their full elapsed time (model window plus fallback).
 internal readonly record struct TableStats(
     long BaselinePositive, long BaselineNegative, double BaselinePositiveNs, double BaselineNegativeNs,
-    long ModelPositive, long ModelNegative, double ModelPositiveNs, double ModelNegativeNs);
-
-
+    long ModelPositive, long ModelNegative, double ModelPositiveNs, double ModelNegativeNs,
+    long ModelFallbacks = 0, double ModelFallbackNs = 0, long FilterRejections = 0);
 

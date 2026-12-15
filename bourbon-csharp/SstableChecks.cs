@@ -40,6 +40,8 @@ internal static class SstableChecks
                 Require(table.ReadRecord(records.Length - 1) == records[^1], "Short final block");
             }
 
+            CheckFilters(directory.FullName, records, expected);
+
             string versionPath = Path.Combine(directory.FullName, "versions.sst");
             Sstable.Write(versionPath, [new(1, 3, null), new(1, 2, 0), new(1, 1, 7)], 1);
             using (var table = Sstable.Open(versionPath, 8))
@@ -89,6 +91,48 @@ internal static class SstableChecks
             File.Delete(Path.Combine(directory.FullName, "empty.sst"));
             directory.Delete();
         }
+    }
+
+    // Format 3 filters must never reject a stored key. They should reject most gap keys, and
+    // format 2 files must stay readable, with gap misses reaching the conventional fallback.
+    private static void CheckFilters(string directory, Record[] records, Table expected)
+    {
+        string v2 = Path.Combine(directory, "format2.sst");
+        Sstable.Write(v2, records, 19, format: 2);
+        using (var table = Sstable.Open(v2, 8))
+        {
+            Require(table.Learned, "Format 2 reopen");
+            for (ulong key = 0; key <= records[^1].Key + 3; key++)
+                Require(table.Get(key, 5, true) == expected.Get(key, 5, false), "Format 2 lookup");
+            TableStats stats = table.Statistics;
+            Require(stats.FilterRejections == 0 && stats.ModelFallbacks > 0,
+                "Format 2 has no filters and falls back on gap misses");
+        }
+        File.Delete(v2);
+
+        string dense = Path.Combine(directory, "filters.sst");
+        Record[] wide = Enumerable.Range(0, 4096)
+            .Select(i => new Record((ulong)i * 1000 + 17, 1, (ulong)i)).ToArray();
+        Sstable.Write(dense, wide, 64);
+        using (var table = Sstable.Open(dense, 8))
+        {
+            foreach (Record record in wide)
+                Require(table.Get(record.Key, 1, true).Kind == LookupKind.Found, "No filter false negatives");
+            Require(table.Statistics.FilterRejections == 0, "Stored keys pass every filter");
+
+            int misses = 0;
+            foreach (Record record in wide)
+            {
+                Require(table.Get(record.Key + 1, 1, true).Kind == LookupKind.Missing, "Gap miss");
+                misses++;
+            }
+            TableStats stats = table.Statistics;
+            double falsePositive = 1 - stats.FilterRejections / (double)misses;
+            Require(falsePositive < 0.05, $"Filter false-positive rate {falsePositive:P1} is too high");
+            Require(stats.ModelFallbacks == misses - stats.FilterRejections,
+                "Only filter false positives reach the fallback");
+        }
+        File.Delete(dense);
     }
 
     private static void RejectInvalidData(Action action, string scenario)

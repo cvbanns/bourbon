@@ -1,6 +1,6 @@
 # Bourbon C# implementation units
 
-This .NET 8 project extends the C++ in-memory milestone with a fixed-width SSTable. It requires no third-party packages.
+This .NET 8 project extends the C++ in-memory milestone with a fixed-width SSTable. It requires no third-party packages. The roadmap specifies C++17 on Linux for the independent build. This project runs on Windows and .NET, so its results support the design but do not replace the C++ reproduction. The roadmap's "Implementation status" section maps CS units to roadmap units.
 
 | Unit | Deliverable | Status |
 | --- | --- | --- |
@@ -28,14 +28,14 @@ Run the Release checks from this directory:
 dotnet run --project Bourbon.csproj -c Release
 ```
 
-The executable checks empty and singleton tables, extreme unsigned keys, out-of-range queries, repeated versions, tombstones and admission thresholds. It also compares 240,048 learned and conventional lookup pairs across four model error bounds. The C++ artifact remains the paper-reproduction reference. Compare C# learned and conventional paths within the same C# engine when evaluating performance.
+An unrecognized argument prints the list of benchmark flags and exits with code 2. The executable checks empty and singleton tables, extreme unsigned keys, out-of-range queries, repeated versions, tombstones, segment counts and metadata size, and admission thresholds. It also compares 240,048 learned and conventional lookup pairs across four model error bounds. The C++ artifact remains the paper-reproduction reference. Compare C# learned and conventional paths within the same C# engine when evaluating performance.
 
 
 ## SSTable format and checks
 
 Each file has a 24-byte versioned header followed by blocks of 32-byte records and a SHA-256 digest per block. Records use little-endian key, sequence, value pointer and presence tag. The final block can be short. The reader derives physical offsets from record ordinal and block geometry and verifies each full block it loads.
 
-The reopen checks compare every physical ordinal with the written records and compare learned and conventional disk lookups against the in-memory reader. They exercise short final blocks, version runs crossing blocks, empty files, payload corruption, and truncation. Models are rebuilt on request at open. The indexed format adds a checksummed footer containing block fences and SHA-256 digests for independently verified eight-record chunks. The previous format remains readable through its original full-block path.
+The reopen checks compare every physical ordinal with the written records and compare learned and conventional disk lookups against the in-memory reader. They exercise short final blocks, version runs crossing blocks, empty files, payload corruption, and truncation. Models are rebuilt on request at open. The indexed format (`BOURBON2`) adds a checksummed footer containing block fences and SHA-256 digests for independently verified eight-record chunks. The current format (`BOURBON3`) also stores one Bloom filter per block in that footer: 10 bits per key, 7 probes, at least 64 bits per block. Before any block is loaded, both the learned and the conventional path consult the filters of every block that exact fence routing could visit, and return a definitive miss if all of them reject the key. `TableStats.FilterRejections` counts those lookups. The checks confirm zero false negatives over 4,096 stored keys and a false-positive rate under 5%. Formats 1 and 2 remain readable, and format 2 can still be written with `Sstable.Write(..., format: 2)`. The C++ build reads and writes the same bytes (see `../bourbon/README.md`).
 
 
 ## Value log and checkpoint publication
@@ -56,14 +56,16 @@ The checks terminate a separate process after a WAL commit acknowledgement and v
 
 The multi-table store opens conventional readers and sends newly published SSTables to one bounded background worker. Learning modes are disabled, always-learn, and cost-benefit. The default eligibility wait is 50 ms. Eligible cost-benefit candidates are ordered by estimated net savings. Each worker trains through an independent reader and attaches the validated model only while the target table remains live. Compaction removes queued retired tables, and shutdown cancels and joins the worker.
 
-Each table counts and times positive and negative lookups by path. Model-path totals include the cost of any conventional fallback. The prototype uses a single pool of retired-file history because it has one logical table tier. Missing observations use the existing bootstrap policy. The default 500 ns per record is a configurable placeholder and needs calibration before benchmark runs.
+Each table counts and times positive and negative lookups by path. Model-path totals include the cost of any conventional fallback. `ModelFallbacks` and `ModelFallbackNs` count the model lookups whose window had no exact match and record their full elapsed time, giving the fallback rate and cost the roadmap asks for. A trained table whose model fails validation, for example because of repeated user keys, counts toward `ValidationFailures` rather than the discard count and stays on the conventional path.
+
+The cost-benefit analyzer scores each lookup kind on its own. The predicted count for hits and for misses is the level's mean per retired file, scaled by file size. A kind with no predicted lookups contributes nothing. A kind with predicted lookups contributes count × (baseline − modeled) once both costs have been observed. If neither kind can be estimated, the bootstrap policy trains the file. Same-level history is a sliding window over the last 64 retired files that outlived the eligibility wait (`ModelScheduler.HistoryWindow`); files that retire sooner are excluded, as in the paper. The prototype has one logical table tier, so there is one history. When the queue is full, a new table replaces the deferred adaptive candidate with the lowest estimated net benefit rather than being dropped; `LearningQueue` reports evictions and deferrals, and evictions are also counted in `Dropped`. The default 500 ns per record is a configurable placeholder and needs calibration before benchmark runs.
 
 The scheduler checks exercise queue saturation, baseline reads during the wait, retirement and cancellation, bootstrap publication, disabled mode, and separate lookup counters. The remaining benchmark work includes measuring instrumentation overhead and adding controlled full-block versus partial-read experiments.
 
 
 ## Full-block benchmark
 
-The historical lookup-benchmark.csv contains 80 observations across two synthetic datasets, two workloads, four path/instrumentation settings, and five paired repeats with rotated order. Each image has 20,000 records in 64-record blocks. Each workload repeats a fixed 384-query trace, with seed 507 and PLR error bound 8. Both paths read and verify full blocks from the same warmed image. The run used Windows 11 build 22631, .NET 8.0.23 x64, and 12 visible logical CPUs. CPU affinity and cache residency were not independently controlled.
+The historical lookup-benchmark.csv predates the fence index and the Bloom filters. It contains 80 observations across two synthetic datasets, two workloads, four path/instrumentation settings, and five paired repeats with rotated order. Each image has 20,000 records in 64-record blocks. Each workload repeats a fixed 384-query trace, with seed 507 and PLR error bound 8. Both paths read and verify full blocks from the same warmed image. The run used Windows 11 build 22631, .NET 8.0.23 x64, and 12 visible logical CPUs. CPU affinity and cache residency were not independently controlled.
 
 | Dataset | Trace | Conventional µs/query | Learned µs/query | Relative elapsed |
 | --- | --- | ---: | ---: | --- |
@@ -81,30 +83,30 @@ Model build cost was estimated by subtracting conventional open time from model-
 
 ## Matched fence and chunk benchmark
 
-Run `dotnet run -c Release -- --benchmark fence-chunk-benchmark.csv` in this directory. The CSV contains 120 results: two datasets, two workloads, three paths, two instrumentation settings, and five repeats. Geometry, seed and trace lengths match the historical run. All three paths share the same indexed SSTable image. Conventional and learned full-block reads verify the block digest. The chunk path verifies each requested span against the loaded footer and uses conventional fence routing on a miss.
+Run `dotnet run -c Release -- --benchmark fence-chunk-benchmark.csv` in this directory, and `--benchmark-format2 fence-chunk-format2-benchmark.csv` for the matched control on a format-2 image without Bloom filters. Each CSV contains 140 results: two datasets, two workloads, three fixed-layout paths at two instrumentation settings plus the compressed control, and five repeats. Geometry, seed and trace lengths match the historical run. All three fixed-layout paths share one SSTable image. Conventional and learned full-block reads verify the block digest. The chunk path verifies each requested span against the loaded footer and uses conventional fence routing on a miss. The two runs below were taken back to back (12:30 on 2026-11-27) so the only difference between the columns of each pair is the filter.
 
-| Dataset | Trace | Fence full µs/query | Learned full µs/query | Learned chunk µs/query |
+| Dataset | Trace | Fence full µs/query (no filter → filter) | Learned full (no filter → filter) | Learned chunk (no filter → filter) |
 | --- | --- | ---: | ---: | ---: |
-| Linear | Hits | 27.93 | 31.46 | 22.03 |
-| Segmented | Hits | 30.13 | 26.56 | 16.78 |
-| Linear | Misses | 23.36 | 24.19 | 41.22 |
-| Segmented | Misses | 22.82 | 28.53 | 38.10 |
+| Linear | Hits | 13.08 → 13.42 | 13.99 → 14.50 | 9.89 → 10.25 |
+| Segmented | Hits | 12.08 → 12.31 | 14.46 → 13.03 | 8.81 → 8.71 |
+| Linear | Misses | 13.89 → 0.31 | 15.80 → 0.31 | 23.69 → 0.31 |
+| Segmented | Misses | 11.80 → 0.24 | 13.53 → 0.24 | 20.16 → 0.31 |
 
-Values are medians of per-run means with per-table statistics disabled. Chunk hits improved over the fence baseline, while misses incurred both chunk search and a conventional fallback. The latest build estimates were 852 ns/record for linear and 573 ns/record for segmented keys. This isolates routing and read granularity within the indexed fixed-width layout. The following section adds both comparisons on synthetic traces.
+Values are medians of per-run means with per-table statistics disabled. Without filters, chunk hits improve on the fence baseline by about 25%, while misses pay for the chunk search and then the conventional fallback, which is the 15–75% miss penalty the earlier runs reported. With filters, a miss on any path costs the fence lookup and a filter probe and never loads a block, so the miss columns no longer distinguish the paths; the hit columns are unchanged within about half a microsecond, which is the filter probe. The filters add 25 KB to the 733 KB image (10 bits per record). The build estimates in this run were about 330 ns/record for linear and 365 ns/record for segmented keys. Earlier runs on this machine reported 852 and 573 ns/record, so absolute numbers should only be compared within a run.
 
 
 ## Four-path layout comparison
 
-Run `dotnet run -c Release -- --benchmark layout-benchmark.csv`. The compressed control uses Brotli-compressed blocks, fence routing and checksums for both its routing metadata and decoded block payloads. It serves as a C# layout control. The timed traces verify results across all four paths before collecting measurements.
+The compressed control rows are written by the same `--benchmark` run (the `compressed-fence` path in `fence-chunk-benchmark.csv`; the earlier separate `layout-benchmark.csv` is kept under `results-previous/`). The control uses Brotli-compressed blocks, fence routing, a per-block Bloom filter (format `BOURCMP2`) and checksums for both its routing metadata and decoded block payloads. It serves as a C# layout control. The timed traces verify results across all four paths before collecting measurements.
 
 | Synthetic trace | Compressed fence µs/query | Fixed fence µs/query | Learned full µs/query | Learned chunk µs/query |
 | --- | ---: | ---: | ---: | ---: |
-| Linear hits | 20.37 | 13.09 | 14.49 | 9.82 |
-| Segmented hits | 18.48 | 12.10 | 13.64 | 8.63 |
-| Linear misses | 18.81 | 12.23 | 13.99 | 20.58 |
-| Segmented misses | 18.34 | 12.05 | 13.70 | 20.51 |
+| Linear hits | 19.64 | 13.42 | 14.50 | 10.25 |
+| Segmented hits | 18.53 | 12.31 | 13.03 | 8.71 |
+| Linear misses | 0.34 | 0.31 | 0.31 | 0.31 |
+| Segmented misses | 0.31 | 0.24 | 0.24 | 0.31 |
 
-These are medians of five per-run means with statistics disabled. The compressed image was about 108 KB versus 733 KB for the indexed fixed-width image. The result depends on the synthetic data's compressibility and the chosen codec. Fixed fence routing was fastest on misses. Verified chunks were fastest on hits.
+These are medians of five per-run means with statistics disabled, from the format-3 run above. The compressed image was about 133 KB versus 758 KB for the indexed fixed-width image; both include 25 KB of filters. The result depends on the synthetic data's compressibility and the chosen codec. Verified chunks were fastest on hits. Misses are settled by the filters on every layout.
 
 ## Mixed-workload admission comparison
 
@@ -112,16 +114,16 @@ Run `dotnet run -c Release -- --mixed mixed-benchmark.csv`. Each trial starts fr
 
 | Writes | Policy | Foreground elapsed ms | Read p99 µs | Write p99 µs | Worker elapsed ms | Model-path coverage |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 5% | Disabled | 266.38 | 81.80 | 2022.90 | 0 | 0% |
-| 5% | Offline | 257.05 | 102.80 | 1592.10 | 0 | 31.26% |
-| 5% | Always | 240.80 | 77.60 | 1585.20 | 6.09 | 8.85% |
-| 5% | Cost-benefit | 259.58 | 89.80 | 1867.20 | 3.28 | 9.44% |
-| 50% | Disabled | 1159.57 | 93.60 | 1787.20 | 0 | 0% |
-| 50% | Offline | 1194.20 | 110.80 | 1757.80 | 0 | 30.53% |
-| 50% | Always | 1177.79 | 104.10 | 1767.50 | 9.42 | 26.00% |
-| 50% | Cost-benefit | 1177.88 | 112.90 | 1755.20 | 4.19 | 26.00% |
+| 5% | Disabled | 248.40 | 37.40 | 1906.20 | 0 | 0% |
+| 5% | Offline | 261.90 | 44.40 | 1880.50 | 0 | 31.26% |
+| 5% | Always | 251.48 | 40.10 | 2019.40 | 1.87 | 7.57% |
+| 5% | Cost-benefit | 261.35 | 41.00 | 1795.90 | 0.77 | 7.57% |
+| 50% | Disabled | 1145.61 | 40.80 | 1728.30 | 0 | 0% |
+| 50% | Offline | 1118.48 | 48.30 | 1721.50 | 0 | 30.53% |
+| 50% | Always | 1139.10 | 45.60 | 1689.30 | 3.77 | 26.00% |
+| 50% | Cost-benefit | 1113.90 | 45.30 | 1643.70 | 1.10 | 26.00% |
 
-Each column is a median across five repeats. Worker elapsed time covers completed training attempts measured during the workload. It can include I/O and scheduling and excludes offline training, which is reflected in the open time in the CSV. Foreground elapsed includes synchronous flush and compaction. At 50% writes, CBA spent about 56% less worker elapsed time than always-learn at essentially the same foreground duration, with a higher observed read p99. These short synthetic trials characterize the C# prototype and its single-tier admission policy.
+Each column is a median across five repeats, from the rerun on format-3 images with per-kind cost-benefit scoring (`results-previous/` holds the earlier run). Worker elapsed time covers completed training attempts measured during the workload. It can include I/O and scheduling and excludes offline training, which is reflected in the open time in the CSV. Foreground elapsed includes synchronous flush and compaction. CBA reached the same model-path coverage as always-learn with about 59% less worker elapsed time at 5% writes and about 71% less at 50%, at essentially the same foreground duration and read p99. Read p99 fell for every mode including the disabled control, because the Bloom filters serve both lookup paths. The 850 ns per-record estimate was kept from the earlier calibration for comparability; the rerun's calibration was about 360 ns per record. These short synthetic trials characterize the C# prototype and its single-tier admission policy.
 
 
 
@@ -135,17 +137,17 @@ Each trace runs 2,400 operations. Steady uses 5% writes and uniform keys. Moving
 
 | Scenario | Policy | Foreground ms | Read p99 µs | Worker elapsed ms | Read-time saved per worker ms |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Steady | Cost-benefit | 243.48 | 85.80 | 2.36 | -2.17 |
-| Steady | Recent rate | 244.69 | 72.90 | 1.92 | -1.29 |
-| Steady | Combined | 240.46 | 79.80 | 2.39 | -1.59 |
-| Moving hotspot | Cost-benefit | 260.15 | 87.60 | 2.81 | -0.43 |
-| Moving hotspot | Recent rate | 242.51 | 87.00 | 1.54 | 0.95 |
-| Moving hotspot | Combined | 252.00 | 89.80 | 1.58 | -0.94 |
-| Write burst | Cost-benefit | 572.24 | 86.10 | 3.39 | -1.52 |
-| Write burst | Recent rate | 560.76 | 76.40 | 2.61 | -1.45 |
-| Write burst | Combined | 571.83 | 81.80 | 2.75 | -1.26 |
+| Steady | Cost-benefit | 257.74 | 41.90 | 0.73 | -0.44 |
+| Steady | Recent rate | 257.40 | 40.10 | 0.77 | -0.30 |
+| Steady | Combined | 246.68 | 39.60 | 0.64 | -0.60 |
+| Moving hotspot | Cost-benefit | 259.64 | 41.40 | 0.71 | -1.26 |
+| Moving hotspot | Recent rate | 255.81 | 41.40 | 0.69 | -0.45 |
+| Moving hotspot | Combined | 262.08 | 41.00 | 0.61 | -0.32 |
+| Write burst | Cost-benefit | 560.90 | 41.00 | 0.65 | -0.00 |
+| Write burst | Recent rate | 566.62 | 43.30 | 0.57 | -0.39 |
+| Write burst | Combined | 568.33 | 43.70 | 0.63 | -0.74 |
 
-Columns are medians. The final column uses paired differences against disabled mode for total read time, divided by worker elapsed time in the same repeat. Negative values indicate extra read time. The CSV includes the controls and both ablations. Recent rate alone gave the best observed moving-hotspot read efficiency among these three policies. The combined policy used less worker time than CBA in that scenario, with higher read p99 and lower paired read efficiency. The trials provide no consistent reason to switch the default.
+Columns are medians from the rerun. The final column uses paired differences against disabled mode for total read time, divided by worker elapsed time in the same repeat. Negative values indicate extra read time. The CSV includes the controls and both ablations. With the Bloom filters in place, every policy's read p99 sits within about 2 µs of the disabled control, and no policy recovered more read time than it spent training in any scenario. The combined policy used the least worker time in the steady and moving-hotspot scenarios, and recent rate the least under the write burst. The trials provide no consistent reason to switch the default.
 
 ### Production-trace replay
 
@@ -167,16 +169,16 @@ Offsets count source rows after the header. Row selection was based on having bo
 
 | Window offset | Policy | Foreground ms | Read p99 µs | Worker elapsed ms | Admitted records |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 20,000 | Disabled | 927.12 | 124.90 | 0 | 0 |
-| 20,000 | Cost-benefit | 935.30 | 125.30 | 3.67 | 1,265 |
-| 20,000 | Recent rate | 930.18 | 119.70 | 1.11 | 144 |
-| 20,000 | Combined | 925.45 | 124.10 | 1.71 | 171 |
-| 85,000 | Disabled | 884.56 | 74.50 | 0 | 0 |
-| 85,000 | Cost-benefit | 890.52 | 89.50 | 3.41 | 1,244 |
-| 85,000 | Recent rate | 880.80 | 77.70 | 0 | 0 |
-| 85,000 | Combined | 864.66 | 71.60 | 0 | 0 |
+| 20,000 | Disabled | 907.62 | 30.80 | 0 | 0 |
+| 20,000 | Cost-benefit | 901.05 | 32.60 | 1.17 | 1,223 |
+| 20,000 | Recent rate | 900.45 | 32.90 | 0.39 | 144 |
+| 20,000 | Combined | 911.03 | 28.40 | 0.48 | 171 |
+| 85,000 | Disabled | 889.32 | 25.50 | 0 | 0 |
+| 85,000 | Cost-benefit | 855.23 | 24.80 | 1.17 | 1,244 |
+| 85,000 | Recent rate | 858.96 | 24.10 | 0 | 0 |
+| 85,000 | Combined | 858.84 | 24.30 | 0 | 0 |
 
-Values are medians of five repeats. Across the 60 trials, the first window replayed 1,442 reads and 958 writes per trial. The second replayed 1,483 reads and 917 writes. All verified reads passed, and no worker I/O failures were reported. Recent rate reduced training time and read p99 relative to CBA in the first window. In the second window, median admission was zero for each adaptive variant. Treat any latency differences there in light of low or absent model use and variation between runs. These sample windows give evidence about admission selectivity. They leave full-trace and independent-workload generalization open.
+Values are medians of five repeats. The rerun replayed the pre-cut windows in `../work/`, so the offset argument was 0 and the CSV scenario column reads `cloudphysics-0`; the rows are the same as in the original extraction. Across the 60 trials, the first window replayed 1,442 reads and 958 writes per trial. The second replayed 1,483 reads and 917 writes. All verified reads passed, and no worker I/O failures were reported. Recent rate used about a third of CBA's training time in the first window at a similar read p99. In the second window, median admission was zero for each adaptive variant. Treat any latency differences there in light of low or absent model use and variation between runs. These sample windows give evidence about admission selectivity. They leave full-trace and independent-workload generalization open.
 
 
 ### Extended and independent trace replay
@@ -192,10 +194,9 @@ dotnet run -c Release -- --adaptive-browse cache_trace.csv browsetrace-news-benc
 
 The BrowseTrace source file SHA-256 was `d3d0c82384e2881797fdfa79cebbdb9c76b3bf5b97108edc4f9b9fbdbbd6cf7a`. Each CSV includes the applied training cap, read and write p99, total read time, foreground elapsed time, model-path coverage, and worker elapsed time. Worker elapsed time still includes I/O and scheduling.
 
-On BrowseTrace, the combined policy recorded a median read p99 of 55.6 µs, compared with 65.0 µs for CBA and 64.1 µs with learning disabled. In the five paired comparisons with CBA, the p99 change ranged from 25.6 µs lower to 7.0 µs higher and improved in four repeats. Median foreground duration was 397.2 ms for the combined policy and 376.6 ms with learning disabled. This is a tail-latency effect for one captured browser workload, with no overall speedup against disabled learning.
+On BrowseTrace, median read p99 was 41.4 µs for the combined policy, 42.3 µs for CBA and 39.9 µs with learning disabled, with median foreground durations of 411.6 ms, 401.7 ms and 414.7 ms. The earlier run had shown a lower tail for the combined policy; after the filter and admission changes the policies are within about 3 µs of each other at p99, so that effect did not persist. Queue eviction let recent-rate admit 547 records (previously 222) and always-learn 1,192 (previously 856) within the same cap.
 
-
-On the longer CloudPhysics replay, each trial ran 5,848 reads and 2,152 writes. CBA admitted a median of 4,208 records and spent 8.62 ms of worker elapsed time. The median admission for all three adaptive variants was zero. Learning disabled recorded 72.2 µs read p99, versus 92.7 µs for CBA and 84.2 µs for the combined policy. These results support keeping the existing default for the prototype and reporting disabled learning as an explicit control. Neither capture establishes a consistent improvement in foreground elapsed time. All 60 extended trials passed their lookup checks and stayed within their workload-specific budget.
+On the longer CloudPhysics replay, each trial ran 5,848 reads and 2,152 writes. Per-kind scoring made CBA selective here: it admitted a median of 3,050 records in 1.79 ms of worker time, where always-learn admitted 4,208 in 3.54 ms (in the earlier run CBA matched always-learn). The median admission for all three adaptive variants was zero. Learning disabled recorded 38.0 µs read p99, versus 36.5 µs for CBA and 38.5 µs for the combined policy. These results support keeping the existing default for the prototype and reporting disabled learning as an explicit control. Neither capture establishes a consistent improvement in foreground elapsed time. All 60 extended trials passed their lookup checks and stayed within their workload-specific budget.
 
 
 ## Learned range seeks
@@ -208,12 +209,12 @@ Run `dotnet run -c Release -- --range-benchmark range-benchmark.csv`. Each synth
 
 | Trace | Returned rows | Fence µs/query | Learned µs/query |
 | --- | ---: | ---: | ---: |
-| Linear | 1 | 45.43 | 47.07 |
-| Linear | 10 | 111.17 | 110.58 |
-| Linear | 100 | 665.98 | 654.70 |
-| Segmented | 1 | 43.43 | 43.99 |
-| Segmented | 10 | 97.36 | 98.67 |
-| Segmented | 100 | 647.46 | 698.79 |
+| Linear | 1 | 45.48 | 46.75 |
+| Linear | 10 | 111.60 | 121.67 |
+| Linear | 100 | 652.51 | 653.56 |
+| Segmented | 1 | 41.49 | 43.89 |
+| Segmented | 10 | 96.73 | 97.97 |
+| Segmented | 100 | 635.41 | 637.02 |
 
 Values are medians of five per-run means. The full-block learned seek did not show a consistent improvement on these files. The optional flag exposes both paths for comparison. The following benchmarks extend the range and scan/insert evaluation.
 
@@ -226,17 +227,17 @@ The point benchmark verifies 512 mixed hits and misses over 16 disjoint tables. 
 
 | Engine cache blocks per file | Per-file fence µs/query | File model µs/query | Exact level route µs/query | Learned level route µs/query |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 128.46 | 171.55 | 20.32 | 27.87 |
-| 1 | 25.46 | 65.11 | 15.84 | 15.83 |
-| 4 | 8.31 | 10.48 | 4.93 | 4.83 |
+| 0 | 16.56 | 16.89 | 12.60 | 13.10 |
+| 1 | 14.87 | 14.77 | 11.25 | 10.95 |
+| 4 | 9.25 | 9.24 | 5.92 | 5.92 |
 
-These are medians of five per-run means. Without the engine cache, both level routes caused a median of 558 full-block loads per trace, compared with 4,490 for per-file fence probes. With four cached blocks, all timed conditions registered zero SSTable block loads through the file API. This measures engine-cache sensitivity on an already warmed host. It does not measure physical drive reads or cold-cache latency. Exact routing explains most of the observed benefit. The learned level model did not consistently beat the exact route.
+These are medians of five per-run means on format-3 images. Without the engine cache, both level routes caused a median of 274 full-block loads per trace, compared with 298 for per-file fence probes. Before the Bloom filters, those figures were 558 and 4,490: per-file probing loaded a block from most of the 16 tables for every key, and the filters now reject nearly all of those negative probes without a load. That removed most of the gap between per-file probing and level routing (128 µs versus 20 µs in the earlier run; 16.6 µs versus 12.6 µs now). With four cached blocks, all timed conditions registered zero SSTable block loads through the file API. This measures engine-cache sensitivity on an already warmed host. It does not measure physical drive reads or cold-cache latency. Exact routing still gives the lower latency, and the learned level model did not consistently beat the exact route.
 
 ## CloudPhysics range and Workload E profile
 
-The range replay uses 9,315 distinct block addresses from 10,000 CloudPhysics source rows beginning at offset 27,000, with generated four-byte values and seek starts. Fence/learned median microseconds per query were 47.86/49.97 for one row, 110.23/111.71 for ten, and 670.88/655.47 for 100. The recorded data supplies the key distribution. The scan requests are generated.
+The range replay uses 9,315 distinct block addresses from 10,000 CloudPhysics source rows beginning at offset 27,000, with generated four-byte values and seek starts. Fence/learned median microseconds per query were 46.55/47.92 for one row, 115.59/113.03 for ten, and 654.94/678.28 for 100. The recorded data supplies the key distribution. The scan requests are generated.
 
-The independent C# Workload E driver follows the 95% scan and 5% insert mix, Zipfian access ranks, 1 KB values and uniform scan lengths from one through 100. A deterministic key permutation scatters insertion order. Each of five paired repeats runs 380 scans and 20 inserts from an identical initial image and checks every returned row. Measured scan p99 was 2.42 ms for fence seek and 2.50 ms for learned seek. Median foreground duration was 382.76 ms and 379.87 ms, respectively. These are C# workload-profile measurements. The official Java client, its exact key distribution, and its language binding are outside the comparison. [YCSB Workload E configuration](https://raw.githubusercontent.com/brianfrankcooper/YCSB/master/workloads/workloade)
+The independent C# Workload E driver follows the 95% scan and 5% insert mix, Zipfian access ranks, 1 KB values and uniform scan lengths from one through 100. A deterministic key permutation scatters insertion order. Each of five paired repeats runs 380 scans and 20 inserts from an identical initial image and checks every returned row. Measured scan p99 was 1.63 ms for fence seek and 1.58 ms for learned seek. Median foreground duration was 317.44 ms and 328.70 ms, respectively. These are C# workload-profile measurements. The official Java client, its exact key distribution, and its language binding are outside the comparison. [YCSB Workload E configuration](https://raw.githubusercontent.com/brianfrankcooper/YCSB/master/workloads/workloade)
 
 ```text
 dotnet run -c Release -- --completion-benchmark .
