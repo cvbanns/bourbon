@@ -1,6 +1,5 @@
 # Review of the Bourbon implementations (2026-11-27)
 
-This folder is a reviewed copy of `Documents\Codex\2026-11-25\i-a\outputs`, which was left unchanged. `work\` holds copies of the trace CSVs.
 
 ## Alignment
 
@@ -30,7 +29,7 @@ Overall the code is careful. Checksums are verified on every read path. Recovery
 
 None of these changes alter benchmark behavior, so the published CSVs and README tables are still valid. The benchmarks were not rerun as a whole. A `--mixed` smoke run completed.
 
-## Result-changing improvements (implemented in the second pass, same day)
+## Result-changing improvements
 
 These were first flagged as suggestions because each changes scheduler decisions or the file format and so invalidates the published benchmark tables. They were then implemented and every benchmark was rerun; details and before/after numbers are in `DOCUMENTATION-NOTES.md`.
 
