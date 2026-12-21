@@ -1,7 +1,5 @@
 # Documentation notes for the Bourbon review copy
 
-Running log of what changed in this copy and why, kept for the write-up. Newest entries at the bottom. The originals under `Documents\Codex\2026-11-25\i-a\outputs` were not modified.
-
 ## 2026-11-27 — Review pass (behaviour-preserving)
 
 Findings are in `REVIEW.md`. Changes, none of which alter benchmark behaviour:
